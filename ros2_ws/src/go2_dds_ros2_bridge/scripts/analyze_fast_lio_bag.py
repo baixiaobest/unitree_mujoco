@@ -408,7 +408,9 @@ def comparison_payload(primary_messages, second_messages, origin):
              [("angle", delta_t, delta_rotation)]),
     ]
     return plots, {"baseline": first_path, "replay": second_path,
-                   "alignment_time": round(start-origin, 3)}
+                   "alignment_time": round(start-origin, 3),
+                   "alignment_rotation": rotation.tolist(),
+                   "alignment_translation": translation.tolist()}
 
 
 def aligned_paths(fast_series, learned_series, stamp, map_transform, max_points=1200):
@@ -1264,18 +1266,23 @@ def load_viewer(args, bag, compare_bag=None, map_pcd=None, previous=None):
         overview_data["plots"].extend(comparison_plots)
         overview_data["summary"] += f" Comparing with {compare_bag.name}."
         if data.scans:
-            # Replay /Odometry is an absolute estimate in its recorded frame.
-            # Keep that pose; learned /odom alone is anchored at the selected scan.
-            frame = second[0].header.frame_id.lstrip("/")
+            # Use the same fixed first-shared-timestamp alignment as the
+            # comparison tab, then place that baseline-frame path in the map.
+            # The selected scan never changes the replay path's anchor.
+            frame = data.odometry[0].header.frame_id.lstrip("/")
             scan_frame = data.scans[0][0].header.frame_id.lstrip("/")
             if frame not in (scan_frame, "map"):
-                raise ValueError(f"Replay /Odometry frame {frame} cannot be placed in the match map")
+                raise ValueError(f"Baseline /Odometry frame {frame} cannot be placed in the match map")
             series = odometry_series(second)
-            indices = np.flatnonzero((series[0] >= data.odom_times[0]) &
-                                     (series[0] <= data.odom_times[-1]))
+            shared_start = max(series[0][0], data.odom_times[0])
+            shared_end = min(series[0][-1], data.odom_times[-1])
+            indices = np.flatnonzero((series[0] >= shared_start) &
+                                     (series[0] <= shared_end))
             if len(indices) > 1500:
                 indices = indices[np.unique(np.linspace(0, len(indices)-1, 1500, dtype=int))]
-            positions = series[1][indices]
+            rotation = np.asarray(comparison_paths["alignment_rotation"])
+            translation = np.asarray(comparison_paths["alignment_translation"])
+            positions = series[1][indices] @ rotation.T + translation
             if frame == scan_frame:
                 transform = data.scans[0][1]
                 positions = transform_points(positions, transform)
