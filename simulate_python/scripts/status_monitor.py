@@ -1,7 +1,9 @@
 import argparse
+import math
 import sys
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 
 import numpy as np
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QTabWidget, QWidget, 
@@ -22,6 +24,7 @@ from unitree_sdk2py.idl.unitree_go.msg.dds_ import UwbSwitch_, WirelessControlle
 from utils.locomotion_mode import (
     TOPIC_CONTROLLER_COMMAND_DEBUG,
     TOPIC_LOCOMOTION_MODE,
+    TOPIC_POLICY_VEL_CMD,
     LocomotionMode,
     format_locomotion_mode,
 )
@@ -87,6 +90,11 @@ class StatusMonitor(QMainWindow):
         self._latest_controller_command: np.ndarray | None = None
         self.controller_command_subscriber = ChannelSubscriber(TOPIC_CONTROLLER_COMMAND_DEBUG, TwistStamped_)
         self.controller_command_subscriber.Init(self._controller_command_handler, 10)
+        self._cmd_vel_lock = Lock()
+        self._latest_cmd_vel: tuple[float, float, float] | None = None
+        self._cmd_vel_received_at = 0.0
+        self.cmd_vel_subscriber = ChannelSubscriber(TOPIC_POLICY_VEL_CMD, TwistStamped_)
+        self.cmd_vel_subscriber.Init(self._cmd_vel_handler, 10)
         self.monitor_command_publisher = ChannelPublisher(TOPIC_STATUS_MONITOR_COMMAND, WirelessController_)
         self.monitor_command_publisher.Init()
         # The monitor opens the same local SDL gamepad as a read-only diagnostic
@@ -148,6 +156,15 @@ class StatusMonitor(QMainWindow):
             if self._latest_controller_command is None:
                 return None
             return self._latest_controller_command.copy()
+
+    def _cmd_vel_handler(self, msg: TwistStamped_) -> None:
+        with self._cmd_vel_lock:
+            self._latest_cmd_vel = (msg.twist.linear.x, msg.twist.linear.y, msg.twist.angular.z)
+            self._cmd_vel_received_at = monotonic()
+
+    def _get_latest_cmd_vel(self) -> tuple[tuple[float, float, float] | None, float]:
+        with self._cmd_vel_lock:
+            return self._latest_cmd_vel, self._cmd_vel_received_at
 
     def _init_controller_debug(self) -> None:
         """Initialize pygame's local controller reader without affecting control."""
@@ -288,12 +305,14 @@ class StatusMonitor(QMainWindow):
         self.base_tab = self.create_base_tab()
         self.imu_tab = self.create_imu_tab()
         self.command_tab = self.create_command_tab()
+        self.cmd_vel_tab = self.create_cmd_vel_tab()
         
         # Add tabs to widget
         self.tabs.addTab(self.wrap_in_scroll_area(self.joint_tab), "Joint Status")
         self.tabs.addTab(self.base_tab, "Base Status")
         self.tabs.addTab(self.imu_tab, "IMU Data")
         self.tabs.addTab(self.command_tab, "Commands")
+        self.tabs.addTab(self.cmd_vel_tab, "Cmd Vel")
         
         # Add tabs to main layout
         main_layout.addWidget(self.tabs)
@@ -648,6 +667,31 @@ class StatusMonitor(QMainWindow):
         
         tab.setLayout(layout)
         return tab
+
+    def create_cmd_vel_tab(self):
+        """Display the command received on the DDS rt/cmd_vel topic."""
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        group = QGroupBox(f"Command velocity ({TOPIC_POLICY_VEL_CMD})")
+        grid = QGridLayout(group)
+        self.cmd_vel_status_value = QLabel("Waiting for command")
+        self.cmd_vel_speed_value = QLabel("—")
+        self.cmd_vel_x_value = QLabel("—")
+        self.cmd_vel_y_value = QLabel("—")
+        self.cmd_vel_yaw_value = QLabel("—")
+        self.cmd_vel_speed_value.setFont(QFont("Arial", 22, QFont.Weight.Bold))
+        for row, (name, value) in enumerate((
+            ("Status:", self.cmd_vel_status_value),
+            ("Planar speed |v|:", self.cmd_vel_speed_value),
+            ("Forward vx:", self.cmd_vel_x_value),
+            ("Lateral vy:", self.cmd_vel_y_value),
+            ("Yaw rate wz:", self.cmd_vel_yaw_value),
+        )):
+            grid.addWidget(QLabel(name), row, 0)
+            grid.addWidget(value, row, 1)
+        layout.addWidget(group)
+        layout.addStretch()
+        return tab
     
     @pyqtSlot()
     def update_status(self):
@@ -663,6 +707,19 @@ class StatusMonitor(QMainWindow):
         self._set_robot_posture_display(robot_posture_state)
         self._set_locomotion_mode_display(self._get_latest_locomotion_mode())
         self._update_controller_debug_display()
+        cmd_vel, received_at = self._get_latest_cmd_vel()
+        if cmd_vel is None:
+            self.cmd_vel_status_value.setText("Waiting for command")
+        elif monotonic() - received_at > 1.0:
+            self.cmd_vel_status_value.setText("Stale (no command for >1 s)")
+        else:
+            self.cmd_vel_status_value.setText("Receiving")
+        if cmd_vel is not None:
+            vx, vy, wz = cmd_vel
+            self.cmd_vel_speed_value.setText(f"{math.hypot(vx, vy):.3f} m/s")
+            self.cmd_vel_x_value.setText(f"{vx:+.3f} m/s")
+            self.cmd_vel_y_value.setText(f"{vy:+.3f} m/s")
+            self.cmd_vel_yaw_value.setText(f"{wz:+.3f} rad/s")
         
         # Update joint status tab
         if joint_state["positions"].numel() > 0:
