@@ -42,6 +42,7 @@ DEFAULT_TEMPORAL_LIDAR_TIMEOUT_SEC = 0.5
 DEFAULT_CMD_SCALE_VX = 1.0
 DEFAULT_CMD_SCALE_VY = 1.0
 DEFAULT_CMD_SCALE_WZ = 1.0
+DEFAULT_MAX_PLANAR_SPEED_MPS = 1.5
 DEFAULT_GOAL_Z = 0.35
 DEFAULT_MAX_TF_AGE_SEC = 1.0
 DEFAULT_GOAL_REACHED_DISTANCE = 0.1
@@ -77,6 +78,7 @@ class NavigationConfig:
     cmd_scale_vx: float
     cmd_scale_vy: float
     cmd_scale_wz: float
+    max_planar_speed_mps: float
     goal_z: float
     max_tf_age_sec: float
     goal_reached_distance: float
@@ -127,6 +129,8 @@ def parse_args() -> NavigationConfig:
                         help="Scale factor applied to the policy's vy output.")
     parser.add_argument("--cmd-scale-wz", type=float, default=DEFAULT_CMD_SCALE_WZ,
                         help="Scale factor applied to the policy's wz output.")
+    parser.add_argument("--max-planar-speed-mps", type=float, default=DEFAULT_MAX_PLANAR_SPEED_MPS,
+                        help="Maximum magnitude of the scaled planar velocity target in m/s.")
     parser.add_argument("--goal-z", type=float, default=DEFAULT_GOAL_Z,
                         help="Target z coordinate in map frame used for the pose command (nominal standing height).")
     parser.add_argument("--max-tf-age-sec", type=float, default=DEFAULT_MAX_TF_AGE_SEC,
@@ -153,6 +157,8 @@ def parse_args() -> NavigationConfig:
         raise SystemExit("--temporal-lidar-timeout-sec must be positive")
     if args.goal_region_distance <= 0.0:
         raise SystemExit("--goal-region-distance must be positive")
+    if not math.isfinite(args.max_planar_speed_mps) or args.max_planar_speed_mps <= 0.0:
+        raise SystemExit("--max-planar-speed-mps must be finite and positive")
 
     return NavigationConfig(
         policy_path=args.policy_path,
@@ -174,6 +180,7 @@ def parse_args() -> NavigationConfig:
         cmd_scale_vx=float(args.cmd_scale_vx),
         cmd_scale_vy=float(args.cmd_scale_vy),
         cmd_scale_wz=float(args.cmd_scale_wz),
+        max_planar_speed_mps=float(args.max_planar_speed_mps),
         goal_z=float(args.goal_z),
         max_tf_age_sec=float(args.max_tf_age_sec),
         goal_reached_distance=float(args.goal_reached_distance),
@@ -206,6 +213,7 @@ class NavigationNode(Node):
         self.declare_parameter("cmd_scale_vx", config.cmd_scale_vx)
         self.declare_parameter("cmd_scale_vy", config.cmd_scale_vy)
         self.declare_parameter("cmd_scale_wz", config.cmd_scale_wz)
+        self.declare_parameter("max_planar_speed_mps", config.max_planar_speed_mps)
         self.declare_parameter("goal_z", config.goal_z)
         self.declare_parameter("max_tf_age_sec", config.max_tf_age_sec)
         self.declare_parameter("goal_reached_distance", config.goal_reached_distance)
@@ -233,6 +241,7 @@ class NavigationNode(Node):
             cmd_scale_vx=float(self.get_parameter("cmd_scale_vx").value),
             cmd_scale_vy=float(self.get_parameter("cmd_scale_vy").value),
             cmd_scale_wz=float(self.get_parameter("cmd_scale_wz").value),
+            max_planar_speed_mps=float(self.get_parameter("max_planar_speed_mps").value),
             goal_z=float(self.get_parameter("goal_z").value),
             max_tf_age_sec=float(self.get_parameter("max_tf_age_sec").value),
             goal_reached_distance=float(self.get_parameter("goal_reached_distance").value),
@@ -243,6 +252,8 @@ class NavigationNode(Node):
 
         if self._config.command_mode not in ("direct", "cbf"):
             raise SystemExit("command_mode must be either 'direct' or 'cbf'")
+        if not math.isfinite(self._config.max_planar_speed_mps) or self._config.max_planar_speed_mps <= 0.0:
+            raise SystemExit("max_planar_speed_mps must be finite and positive")
         if self._config.command_mode == "cbf" and self._config.body_frame != "base_link":
             raise SystemExit("CBF mode requires body_frame='base_link' for the /policy_vel frame contract.")
 
@@ -515,11 +526,14 @@ class NavigationNode(Node):
         # Scaling is deliberately completed before publication. The CBF works
         # only in physical command units and must never receive a post-solve
         # scale factor.
-        self._publish_velocity_target(
-            float(action[0]) * self._config.cmd_scale_vx,
-            float(action[1]) * self._config.cmd_scale_vy,
-            float(action[2]) * self._config.cmd_scale_wz,
-        )
+        vx = float(action[0]) * self._config.cmd_scale_vx
+        vy = float(action[1]) * self._config.cmd_scale_vy
+        planar_speed = math.hypot(vx, vy)
+        if planar_speed > self._config.max_planar_speed_mps:
+            scale = self._config.max_planar_speed_mps / planar_speed
+            vx *= scale
+            vy *= scale
+        self._publish_velocity_target(vx, vy, float(action[2]) * self._config.cmd_scale_wz)
 
 
 def main() -> None:

@@ -21,6 +21,7 @@ navigation:
     cmd_scale_vx: 1.0
     cmd_scale_vy: 1.0
     cmd_scale_wz: 1.0
+    max_planar_speed_mps: 1.5
     goal_z: 0.35
     max_tf_age_sec: 1.0
     goal_reached_distance: 0.50
