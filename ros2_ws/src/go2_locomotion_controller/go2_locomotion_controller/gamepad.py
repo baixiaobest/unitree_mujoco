@@ -9,7 +9,6 @@ import time
 
 class BrowserGamepadSource:
     TIMEOUT_SEC = 0.25
-    RB_BUTTON = 5
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -40,14 +39,14 @@ class BrowserGamepadSource:
             return self._axes, self._buttons, fresh
 
     def get_axis(self, index: int) -> float:
-        axes, buttons, fresh = self.snapshot()
-        if not fresh or not buttons[self.RB_BUTTON] or index >= len(axes):
+        axes, _, fresh = self.snapshot()
+        if not fresh or index >= len(axes):
             return 0.0
         return axes[index]
 
     def manual_enabled(self) -> bool:
-        _, buttons, fresh = self.snapshot()
-        return fresh and buttons[self.RB_BUTTON]
+        _, _, fresh = self.snapshot()
+        return fresh
 
     def get_button(self, index: int) -> bool:
         _, buttons, fresh = self.snapshot()

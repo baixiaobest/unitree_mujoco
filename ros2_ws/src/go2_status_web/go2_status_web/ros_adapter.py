@@ -33,6 +33,7 @@ class MonitorRosAdapter(Node):
             (Imu, "/imu/data_raw", "imu", self._imu),
             (Odometry, "/odom", "odom", self._odom),
             (TwistStamped, "/go2/active_cmd_vel", "active_command", self._twist),
+            (Joy, "/go2/teleop/joy", "controller_input", self._joy),
             (TwistStamped, "/cmd_vel", "navigation_command", self._twist),
             (DiagnosticArray, "/diagnostics", "diagnostics", self._diagnostics),
             (DiagnosticArray, "/cbf/status", "cbf_status", self._diagnostics),
@@ -43,6 +44,12 @@ class MonitorRosAdapter(Node):
         def receive(message):
             value = converter(message)
             with self._lock:
+                if key == "diagnostics":
+                    for entry in value:
+                        entry["received_at"] = time.time()
+                    previous = self._latest.get(key, {}).get("value", [])
+                    value = value + [entry for entry in previous
+                                     if entry["name"] not in {item["name"] for item in value}]
                 self._latest[key] = {"value": value, "received_at": time.time()}
         return receive
 
@@ -68,6 +75,10 @@ class MonitorRosAdapter(Node):
         return [msg.twist.linear.x, msg.twist.linear.y, msg.twist.angular.z]
 
     @staticmethod
+    def _joy(msg):
+        return {"axes": list(msg.axes), "buttons": list(msg.buttons)}
+
+    @staticmethod
     def _diagnostics(msg):
         return [{"name": status.name,
                  "level": int.from_bytes(status.level, "little") if isinstance(status.level, bytes) else int(status.level),
@@ -77,7 +88,25 @@ class MonitorRosAdapter(Node):
 
     def snapshot(self):
         with self._lock:
-            return dict(self._latest)
+            latest = dict(self._latest)
+        now = time.time()
+        diagnostics = latest.get("diagnostics", {})
+        controller = next((item for item in diagnostics.get("value", [])
+                           if item["name"] == "go2_locomotion_controller"), None)
+        controller_fresh = controller is not None and now - controller.get("received_at", 0) < 1.0
+        controller_connected = controller_fresh
+        robot_connected = (controller_connected and controller["level"] == 0
+                           and controller["values"].get("low_state_fresh") == "True")
+        latest["connection"] = {
+            "controller": controller_connected,
+            "robot": robot_connected,
+            "stand_service": self._stand.service_is_ready(),
+            "lay_service": self._lay.service_is_ready(),
+            "reason": ("Controller diagnostics missing/stale" if not controller_connected else
+                       controller["message"] if controller["level"] != 0 else
+                       "Robot LowState missing/stale" if not robot_connected else "Receiving robot state"),
+        }
+        return latest
 
     def send_gamepad(self, axes, buttons):
         if not isinstance(axes, list) or len(axes) != 4 or not isinstance(buttons, list) or len(buttons) < 6:

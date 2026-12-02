@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import os
 import secrets
@@ -27,13 +28,20 @@ class LoginRequest(BaseModel):
 
 def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> FastAPI:
     app = FastAPI(title="Go2 Status Monitor", docs_url=None, redoc_url=None)
-    sessions: dict[str, float] = {}
+    session_lifetime = 12 * 3600
+    signing_key = hashlib.sha256(operator_token.encode()).digest()
     control_owner: WebSocket | None = None
     control_lock = asyncio.Lock()
 
     def authorized(cookie: str | None) -> bool:
-        expiry = sessions.get(cookie or "", 0)
-        return expiry > time.time()
+        try:
+            expiry, nonce, signature = (cookie or "").split(".")
+            if int(expiry) <= time.time() or int(expiry) > time.time() + session_lifetime:
+                return False
+            expected = hmac.new(signing_key, f"{expiry}.{nonce}".encode(), hashlib.sha256).hexdigest()
+            return hmac.compare_digest(signature, expected)
+        except (ValueError, AttributeError):
+            return False
 
     def check_origin(headers) -> bool:
         origin = headers.get("origin", "")
@@ -47,10 +55,12 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
     async def login(body: LoginRequest, response: Response):
         if not hmac.compare_digest(body.token, operator_token):
             raise HTTPException(status_code=401, detail="invalid token")
-        session = secrets.token_urlsafe(32)
-        sessions[session] = time.time() + 12 * 3600
+        expiry = str(int(time.time()) + session_lifetime)
+        nonce = secrets.token_hex(16)
+        signature = hmac.new(signing_key, f"{expiry}.{nonce}".encode(), hashlib.sha256).hexdigest()
+        session = f"{expiry}.{nonce}.{signature}"
         response.set_cookie("go2_session", session, secure=True, httponly=True,
-                            samesite="strict", max_age=12 * 3600)
+                            samesite="strict", max_age=session_lifetime)
         return {"success": True}
 
     @app.get("/api/status")
@@ -92,6 +102,10 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
             await ws.close(code=1008)
             return
         await ws.accept()
+        if not runtime.node.snapshot().get("connection", {}).get("controller", False):
+            await ws.send_json({"accepted": False, "reason": "ROS controller unavailable"})
+            await ws.close(code=1008)
+            return
         async with control_lock:
             if control_owner is not None:
                 await ws.send_json({"accepted": False, "reason": "another operator controls the gamepad"})
@@ -103,8 +117,10 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
             while True:
                 if not authorized(session):
                     break
+                if not runtime.node.snapshot().get("connection", {}).get("controller", False):
+                    break
                 try:
-                    sample = await asyncio.wait_for(ws.receive_json(), timeout=0.3)
+                    sample = await asyncio.wait_for(ws.receive_json(), timeout=1.0)
                 except asyncio.TimeoutError:
                     break
                 if not isinstance(sample, dict):

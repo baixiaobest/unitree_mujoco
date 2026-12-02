@@ -36,7 +36,7 @@ ros2 launch go2_locomotion_controller controller.launch.py \
 
 The default hardware DDS domain is `0`; the simulation DDS domain is `1`. `ROS_DOMAIN_ID` controls ROS discovery separately. Set `input_source:=browser` (default) for web gamepad control. `input_source:=local` uses the existing pygame controller, and is required for `policy_mode:=position_control`.
 
-In simulation mode, MuJoCo physics advances at its configured 5 ms timestep while the policy runs at `rate` (50 Hz by default). The loop targets real time; a laptop can still run slower if physics, rendering, DDS, and policy inference together exceed the available CPU time.
+In simulation mode, MuJoCo physics advances at its configured 5 ms timestep, simulated DDS state publishes at 100 Hz, and the policy runs at `rate` (50 Hz by default). The loop targets real time. The Controller tab shows the measured simulation speed; a laptop can still run slower if physics, rendering, DDS, and policy inference exceed the available CPU time.
 
 Headless posture commands:
 
@@ -47,7 +47,7 @@ ros2 service call /go2/lay_down std_srvs/srv/Trigger '{}'
 
 The controller publishes `/go2/posture` (`UInt8`: 0 laid down, 1 standing, 2 standing up, 3 laying down, 4 stand holding), `/go2/locomotion_mode` (`UInt8`: 0 controller, 1 navigation), `/go2/active_cmd_vel` (`TwistStamped`), and `/diagnostics`. The launch starts the existing `imu_bridge` for `/joint_states`, `/imu/data_raw`, `/odom`, and `/estimated_velocity`. Do not start a second `imu_bridge` or `odom_bridge` publishing those topics.
 
-Browser input is `/go2/teleop/joy` (`sensor_msgs/Joy`) with standard Gamepad API axes `[left_x, left_y, right_x, right_y]` and buttons (A index 0, RB index 5). RB gates manual velocity; a sample older than 250 ms is ignored. The browser does not publish Unitree `rt/lowcmd`.
+Browser input is `/go2/teleop/joy` (`sensor_msgs/Joy`) with standard Gamepad API axes `[left_x, left_y, right_x, right_y]` and buttons (A index 0). Stick motion drives when the browser has the control lease and the controller is in Controller mode. A sample older than 250 ms is ignored. The browser does not publish Unitree `rt/lowcmd`.
 
 ## Web monitor
 
@@ -82,15 +82,22 @@ source /path/to/ros2_ws/install/setup.bash
 export ROS_DOMAIN_ID=0  # change this if the controller uses another ROS_DOMAIN_ID
 export GO2_MONITOR_TLS_CERT="$HOME/.config/go2-monitor/go2.pem"
 export GO2_MONITOR_TLS_KEY="$HOME/.config/go2-monitor/go2-key.pem"
-export GO2_MONITOR_TOKEN="$(openssl rand -hex 32)"
+umask 077
+mkdir -p "$HOME/.config/go2-monitor"
+test -s "$HOME/.config/go2-monitor/token" || openssl rand -hex 32 > "$HOME/.config/go2-monitor/token"
+export GO2_MONITOR_TOKEN="$(cat "$HOME/.config/go2-monitor/token")"
 echo "$GO2_MONITOR_TOKEN"
 ros2 run go2_status_web server
 ```
 
 ### Laptop: sign in and drive
 
-Open `https://JETSON_IP:8443/` using the IP entered above, then enter the token printed on the Jetson. The token changes each time the `openssl` command runs. If the browser shows a certificate warning, check that `mkcert -install` succeeded and that the URL matches the certificate.
+Open `https://JETSON_IP:8443/` using the IP entered above, then enter the token printed on the Jetson. The token file keeps the same token across restarts, so the browser cookie remains valid for up to 12 hours after sign-in. If the browser shows a certificate warning, check that `mkcert -install` succeeded and that the URL matches the certificate.
 
-Select **Take control**, press a gamepad button so the browser detects it, and hold RB to drive manually. Press A to switch controller/navigation mode. Select **Release control** when finished. Stand-up and lay-down require the robot to be stationary; wait for it to settle if a request is rejected.
+Select **Take control**, press a gamepad button so the browser detects it, and move the left stick to drive. Press A to switch controller/navigation mode. Select **Release control** when finished. Stand-up and lay-down require the robot to be stationary; wait for it to settle if a request is rejected.
+
+The monitor tab can stay visible while the MuJoCo viewer has keyboard focus. Hiding the tab or losing the gamepad connection sends neutral input; the controller also discards Joy samples older than 250 ms.
+
+The header reports Web, Controller, and Robot connections separately. If Controller is disconnected, check both terminals use the same `ROS_DOMAIN_ID` and workspace, then run `ros2 topic echo /diagnostics` in the web server terminal. If Robot is disconnected while Controller is connected, check the Controller tab for `low_state_fresh` and the controller fault message. In simulation mode, Robot refers to the simulated DDS LowState.
 
 The original PyQt monitor remains in `simulate_python/scripts/status_monitor.py` for comparison during migration. It uses DDS directly; the website uses ROS topics and services.

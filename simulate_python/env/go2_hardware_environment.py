@@ -506,7 +506,8 @@ class GO2HardwareEnvironment(Go2Environment):
             if sim_step_callback:
                 sim_step_callback()
             
-            sleep(0.002)  # ~500Hz control rate
+            if sim_step_callback is None:
+                sleep(0.002)  # ~500Hz hardware control rate
 
         # Get the final standing position
         final_stand_position = self.compute_standup_position(1.0)
@@ -527,7 +528,8 @@ class GO2HardwareEnvironment(Go2Environment):
             if sim_step_callback:
                 sim_step_callback()
                 
-            sleep(0.002)  # Continue at the same control rate
+            if sim_step_callback is None:
+                sleep(0.002)  # Continue at the hardware control rate
 
         self._set_robot_posture_state(RobotPostureState.STANDING, force_publish=True)
         print("Stand-up sequence complete")
@@ -567,7 +569,8 @@ class GO2HardwareEnvironment(Go2Environment):
             if sim_step_callback:
                 sim_step_callback()
                 
-            sleep(0.002)  # ~500Hz control rate
+            if sim_step_callback is None:
+                sleep(0.002)  # ~500Hz hardware control rate
 
         self.is_standing = False
         self.is_laid_down = True

@@ -1,5 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
+import threading
+import time
 
 from fastapi.testclient import TestClient
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
@@ -13,7 +15,7 @@ class FakeRosNode:
         self.last = None
 
     def snapshot(self):
-        return {"posture": {"value": 0}}
+        return {"posture": {"value": 0}, "connection": {"controller": True, "robot": True}}
 
     def send_gamepad(self, axes, buttons):
         self.last = (axes, buttons)
@@ -52,3 +54,50 @@ def test_diagnostic_level_from_ros_byte():
     status.level = DiagnosticStatus.WARN
     message.status = [status]
     assert MonitorRosAdapter._diagnostics(message)[0]["level"] == 1
+
+
+def test_connection_requires_fresh_controller_and_robot_state():
+    adapter = object.__new__(MonitorRosAdapter)
+    adapter._lock = threading.Lock()
+    adapter._stand = SimpleNamespace(service_is_ready=lambda: True)
+    adapter._lay = SimpleNamespace(service_is_ready=lambda: True)
+    now = time.time()
+    adapter._latest = {
+        "diagnostics": {"received_at": now, "value": [{"name": "go2_locomotion_controller",
+                        "level": 0, "message": "running", "values": {"low_state_fresh": "False"},
+                        "received_at": now}]},
+    }
+    assert adapter.snapshot()["connection"]["controller"]
+    assert not adapter.snapshot()["connection"]["robot"]
+    adapter._latest["diagnostics"]["value"][0]["values"]["low_state_fresh"] = "True"
+    assert adapter.snapshot()["connection"]["robot"]
+    adapter._latest["diagnostics"]["value"][0]["received_at"] = now - 2
+    assert not adapter.snapshot()["connection"]["controller"]
+
+
+def test_gamepad_rejected_without_ros_controller():
+    node = FakeRosNode()
+    node.snapshot = lambda: {"connection": {"controller": False, "robot": False}}
+    static_dir = Path(__file__).resolve().parents[1] / "web/dist"
+    app = create_app("0123456789abcdef", static_dir, SimpleNamespace(node=node))
+    with TestClient(app, base_url="https://testserver") as client:
+        client.post("/api/login", json={"token": "0123456789abcdef"})
+        headers = {"Origin": "https://testserver", "Cookie": f"go2_session={client.cookies.get('go2_session')}"}
+        with client.websocket_connect("/ws/status", headers=headers) as status:
+            assert not status.receive_json()["connection"]["controller"]
+        with client.websocket_connect("/ws/gamepad", headers=headers) as gamepad:
+            assert gamepad.receive_json() == {"accepted": False, "reason": "ROS controller unavailable"}
+
+
+def test_cookie_survives_restart_with_same_token_but_not_rotation():
+    static_dir = Path(__file__).resolve().parents[1] / "web/dist"
+    runtime = SimpleNamespace(node=FakeRosNode())
+    with TestClient(create_app("0123456789abcdef", static_dir, runtime), base_url="https://testserver") as client:
+        assert client.post("/api/login", json={"token": "0123456789abcdef"}).status_code == 200
+        cookie = client.cookies.get("go2_session")
+    with TestClient(create_app("0123456789abcdef", static_dir, runtime), base_url="https://testserver") as client:
+        client.cookies.set("go2_session", cookie)
+        assert client.get("/api/status").status_code == 200
+    with TestClient(create_app("different-operator-token", static_dir, runtime), base_url="https://testserver") as client:
+        client.cookies.set("go2_session", cookie)
+        assert client.get("/api/status").status_code == 401

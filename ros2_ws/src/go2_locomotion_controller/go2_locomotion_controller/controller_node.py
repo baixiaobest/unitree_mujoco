@@ -150,6 +150,10 @@ class ControllerNode(Node):
             cfg = self.config
             ChannelFactoryInitialize(int(cfg["dds_domain_id"]), str(cfg["dds_interface"]))
 
+            if cfg["run_mode"] == "simulation" and cfg["device"] == "cpu":
+                import torch
+                torch.set_num_threads(1)
+
             if cfg["run_mode"] == "simulation":
                 class SimulationEnvironment(GO2HardwareEnvironment):
                     def _init_unitree_services(self):
@@ -177,23 +181,57 @@ class ControllerNode(Node):
                         super().__init__(**kwargs)
                         self.control_period = 1.0 / control_rate
                         self.next_control_time = 0.0
+                        self.realtime_factor = 0.0
+                        self.policy_step_ms = 0.0
+                        self.physics_step_ms = 0.0
+                        self._perf_wall_start = time.perf_counter()
+                        self._perf_sim_start = self.mj_data.time
+                        self._perf_control_wall = 0.0
+                        self._perf_physics_wall = 0.0
+                        self._perf_control_count = 0
+                        self._perf_physics_count = 0
 
                     def simulation_step(self):
                         node._process_request()
+                        if self.mj_data.time - self.next_control_time > self.control_period:
+                            # Posture motions step MuJoCo through a separate callback.
+                            # Resume at the current simulated time instead of trying
+                            # to replay every missed policy tick.
+                            self.next_control_time = self.mj_data.time
+                        start = time.perf_counter()
                         # Physics runs at the MuJoCo timestep; policy inference runs
                         # at the requested controller rate.
                         if self.mj_data.time + self.mj_model.opt.timestep >= self.next_control_time:
                             super().simulation_step()
                             self.next_control_time += self.control_period
+                            self._perf_control_wall += time.perf_counter() - start
+                            self._perf_control_count += 1
                         else:
                             with self.locker:
                                 import mujoco
                                 mujoco.mj_step(self.mj_model, self.mj_data)
+                            self._perf_physics_wall += time.perf_counter() - start
+                            self._perf_physics_count += 1
+                        now = time.perf_counter()
+                        if now - self._perf_wall_start >= 3.0:
+                            self.realtime_factor = (self.mj_data.time - self._perf_sim_start) / (now - self._perf_wall_start)
+                            self.policy_step_ms = 1000.0 * self._perf_control_wall / max(1, self._perf_control_count)
+                            self.physics_step_ms = 1000.0 * self._perf_physics_wall / max(1, self._perf_physics_count)
+                            node.get_logger().info(
+                                f"Simulation: {self.realtime_factor:.2f}x real time, "
+                                f"control step {self.policy_step_ms:.1f} ms, "
+                                f"physics step {self.physics_step_ms:.1f} ms"
+                            )
+                            self._perf_wall_start = now
+                            self._perf_sim_start = self.mj_data.time
+                            self._perf_control_wall = self._perf_physics_wall = 0.0
+                            self._perf_control_count = self._perf_physics_count = 0
 
                 scene = cfg["sim_scene_path"]
                 if not Path(scene).is_file():
                     raise ValueError("sim_scene_path must point to a MuJoCo scene")
-                self._sim = RosSimulationEnvironment(control_rate=cfg["rate"], scene_path=scene)
+                self._sim = RosSimulationEnvironment(control_rate=cfg["rate"], scene_path=scene,
+                                                     state_publish_interval=0.01)
                 self._sim.hardware_env = self._env
                 self._sim.start()
                 self._state = "running"
@@ -272,8 +310,18 @@ class ControllerNode(Node):
             DiagnosticStatus.OK if self._state == "running" else DiagnosticStatus.WARN
         )
         diagnostic.message = self._fault or self._state
+        _, _, joy_fresh = self.gamepad.snapshot()
         diagnostic.values = [KeyValue(key="low_state_fresh", value=str(self._state_fresh())),
-                             KeyValue(key="step_overruns", value=str(self._step_overruns))]
+                             KeyValue(key="step_overruns", value=str(self._step_overruns)),
+                             KeyValue(key="input_source", value=str(self.config["input_source"])),
+                             KeyValue(key="browser_joy_fresh", value=str(joy_fresh)),
+                             KeyValue(key="manual_input_active", value=str(joy_fresh))]
+        if self._sim is not None:
+            diagnostic.values.extend([
+                KeyValue(key="simulation_realtime_factor", value=f"{self._sim.realtime_factor:.2f}"),
+                KeyValue(key="control_step_ms", value=f"{self._sim.policy_step_ms:.1f}"),
+                KeyValue(key="physics_step_ms", value=f"{self._sim.physics_step_ms:.1f}"),
+            ])
         message = DiagnosticArray()
         message.header.stamp = self.get_clock().now().to_msg()
         message.status = [diagnostic]

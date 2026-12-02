@@ -13,7 +13,7 @@ from config import SIMULATION_CONFIG as sim_config
 class HardwareSimulationEnvironment:
     """Mujoco simulation environment that controls the hardware environment in lock-step"""
     
-    def __init__(self, simulator_update_time=None, scene_path=None):
+    def __init__(self, simulator_update_time=None, scene_path=None, state_publish_interval=None):
         """
         simulator_update_time: real time between two simulator step function call.
             this is different from step dt used in the simulation, which is simulated time step.
@@ -21,6 +21,7 @@ class HardwareSimulationEnvironment:
 
         self.locker = threading.RLock()
         self.scene_path = scene_path or sim_config["ROBOT_SCENE"]
+        self.state_publish_interval = state_publish_interval
         
         # Initialize simulation
         self.mj_model, self.mj_data = self.initialize_simulation()
@@ -83,7 +84,7 @@ class HardwareSimulationEnvironment:
         return mj_model, mj_data
 
     def initialize_robot_bridge(self):
-        unitree = UnitreeSdk2Bridge(self.mj_model, self.mj_data)
+        unitree = UnitreeSdk2Bridge(self.mj_model, self.mj_data, self.state_publish_interval)
         if sim_config["PRINT_SCENE_INFORMATION"]:
             unitree.PrintSceneInformation()
         return unitree
@@ -101,14 +102,23 @@ class HardwareSimulationEnvironment:
     
     def create_step_callback(self):
         """Create a callback function that steps the simulation safely"""
+        next_step_deadline = time.perf_counter()
         def callback():
+            nonlocal next_step_deadline
             with self.locker:
                 mujoco.mj_step(self.mj_model, self.mj_data)
                 # Update the simulation state counter
                 self.steps += 1
                 self.elapsed_time += self.simulator_update_time
-            # Yield outside the simulation lock so the viewer thread can render the intermediate pose.
-            time.sleep(self.mj_model.opt.timestep)
+            # Pace the posture trajectory once per physics step, allowing the
+            # viewer to render without adding a second fixed sleep.
+            next_step_deadline += self.mj_model.opt.timestep
+            now = time.perf_counter()
+            if now - next_step_deadline > 0.25:
+                next_step_deadline = now
+            remaining = next_step_deadline - now
+            if remaining > 0:
+                time.sleep(remaining)
         return callback
         
     def simulation_thread(self):
@@ -133,9 +143,8 @@ class HardwareSimulationEnvironment:
             self.hardware_env.set_posture_motion_step_callback(self.create_step_callback())
             self.hardware_env.initialize_control_session()
         print("Starting lock-step simulation...")
+        next_step_deadline = time.perf_counter()
         while self.running and self.viewer.is_running():
-            step_start = time.perf_counter()
-            
             # Execute one simulation step (which also steps the hardware environment)
             self.simulation_step()
                 
@@ -143,8 +152,13 @@ class HardwareSimulationEnvironment:
             self.elapsed_time += self.mj_model.opt.timestep
             self.steps += 1
             
-            # Maintain simulation timing
-            time_until_next_step = self.simulator_update_time - (time.perf_counter() - step_start)
+            # Pace against an absolute deadline so brief scheduling delays do
+            # not permanently slow simulated time.
+            next_step_deadline += self.simulator_update_time
+            now = time.perf_counter()
+            if now - next_step_deadline > 0.25:
+                next_step_deadline = now
+            time_until_next_step = next_step_deadline - now
             if time_until_next_step > 0:
                 time.sleep(time_until_next_step)
     
