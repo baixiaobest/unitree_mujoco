@@ -116,7 +116,6 @@ function App() {
   }
 
   async function posture(name) {
-    if (!window.confirm(`${name === 'stand' ? 'Stand up' : 'Lay down'} the robot?`)) return;
     setBusy(true); setPostureMessage(`${name} requested…`);
     try {
       const response = await fetch(`/api/posture/${name}`, {method: 'POST'});
