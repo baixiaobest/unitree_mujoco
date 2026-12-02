@@ -32,7 +32,7 @@ cbf_control:
     gamma2: 2.0
     tracking_tau_s: 0.30
     slack_penalty: 1000.0
-    max_cbf_slack: 0.5
+    max_cbf_slack: 0.0
 
     # Nominal planar tracking and command/acceleration limits.
     kp_x: 3.0
@@ -40,8 +40,8 @@ cbf_control:
     goal_region_kp: 1.0  # absolute X/Y Kp in the goal region, not a multiplier
     accel_limit_x: 1.5
     accel_limit_y: 1.5
-    velocity_limit_x: 1.2
-    velocity_limit_y: 1.2
+    velocity_limit_x: 1.5
+    velocity_limit_y: 1.5
 
     # Optional deployment-only slew of the planar navigation reference.
     # This acts before the QP and does not limit the final /cmd_vel slew.
