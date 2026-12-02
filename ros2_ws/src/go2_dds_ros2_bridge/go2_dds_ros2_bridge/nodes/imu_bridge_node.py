@@ -357,8 +357,13 @@ class DdsImuBridge(Node):
         )
 
     def _dds_lowstate_handler(self, msg) -> None:
-        with self._motion_lock:
-            self._handle_lowstate(msg)
+        try:
+            with self._motion_lock:
+                if rclpy.ok():
+                    self._handle_lowstate(msg)
+        except Exception:
+            if rclpy.ok():
+                raise
 
     def _handle_lowstate(self, msg) -> None:
         receive_time_ns = self.get_clock().now().nanoseconds
@@ -431,13 +436,19 @@ class DdsImuBridge(Node):
         self._publisher.publish(ros_msg)
 
     def _dds_motion_handler(self, msg) -> None:
-        with self._motion_lock:
-            tick = int(msg.tick) & (LOWSTATE_TICK_WRAPAROUND - 1)
-            stamp_ns = self._recent_tick_stamps.get(tick)
-            if stamp_ns is None:
-                self._pending_motion.setdefault(tick, []).append((msg, self.get_clock().now().nanoseconds))
-                return
-            self._publish_motion(msg, stamp_ns)
+        try:
+            with self._motion_lock:
+                if not rclpy.ok():
+                    return
+                tick = int(msg.tick) & (LOWSTATE_TICK_WRAPAROUND - 1)
+                stamp_ns = self._recent_tick_stamps.get(tick)
+                if stamp_ns is None:
+                    self._pending_motion.setdefault(tick, []).append((msg, self.get_clock().now().nanoseconds))
+                    return
+                self._publish_motion(msg, stamp_ns)
+        except Exception:
+            if rclpy.ok():
+                raise
 
     def _publish_motion(self, msg, stamp_ns: int) -> None:
         linear = (float(msg.linear_x), float(msg.linear_y), float(msg.linear_z))
@@ -527,8 +538,10 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        node._dds_subscriber.Close()
+        node._motion_subscriber.Close()
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
