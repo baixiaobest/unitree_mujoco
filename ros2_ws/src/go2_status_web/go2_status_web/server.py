@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""TLS web server exposing only ROS status, services, and browser Joy input."""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import os
+import secrets
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+import uvicorn
+from ament_index_python.packages import get_package_share_directory
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from go2_status_web.ros_adapter import RosRuntime
+
+
+class LoginRequest(BaseModel):
+    token: str
+
+
+def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> FastAPI:
+    app = FastAPI(title="Go2 Status Monitor", docs_url=None, redoc_url=None)
+    sessions: dict[str, float] = {}
+    control_owner: WebSocket | None = None
+    control_lock = asyncio.Lock()
+
+    def authorized(cookie: str | None) -> bool:
+        expiry = sessions.get(cookie or "", 0)
+        return expiry > time.time()
+
+    def check_origin(headers) -> bool:
+        origin = headers.get("origin", "")
+        return urlparse(origin).netloc == headers.get("host", "") and urlparse(origin).scheme == "https"
+
+    def require_auth(request: Request):
+        if not authorized(request.cookies.get("go2_session")):
+            raise HTTPException(status_code=401, detail="login required")
+
+    @app.post("/api/login")
+    async def login(body: LoginRequest, response: Response):
+        if not hmac.compare_digest(body.token, operator_token):
+            raise HTTPException(status_code=401, detail="invalid token")
+        session = secrets.token_urlsafe(32)
+        sessions[session] = time.time() + 12 * 3600
+        response.set_cookie("go2_session", session, secure=True, httponly=True,
+                            samesite="strict", max_age=12 * 3600)
+        return {"success": True}
+
+    @app.get("/api/status")
+    async def status(request: Request):
+        require_auth(request)
+        return runtime.node.snapshot()
+
+    @app.post("/api/posture/{name}")
+    async def posture(name: str, request: Request):
+        require_auth(request)
+        if not check_origin(request.headers):
+            raise HTTPException(status_code=403, detail="invalid origin")
+        if name not in ("stand", "lay"):
+            raise HTTPException(status_code=404, detail="unknown posture command")
+        return await runtime.node.posture(name)
+
+    @app.websocket("/ws/status")
+    async def status_stream(ws: WebSocket):
+        session = ws.cookies.get("go2_session")
+        if not authorized(session) or not check_origin(ws.headers):
+            await ws.close(code=1008)
+            return
+        await ws.accept()
+        try:
+            while True:
+                if not authorized(session):
+                    await ws.close(code=1008)
+                    break
+                await ws.send_json(runtime.node.snapshot())
+                await asyncio.sleep(0.1)
+        except (WebSocketDisconnect, OSError, RuntimeError):
+            pass
+
+    @app.websocket("/ws/gamepad")
+    async def gamepad_stream(ws: WebSocket):
+        nonlocal control_owner
+        session = ws.cookies.get("go2_session")
+        if not authorized(session) or not check_origin(ws.headers):
+            await ws.close(code=1008)
+            return
+        await ws.accept()
+        async with control_lock:
+            if control_owner is not None:
+                await ws.send_json({"accepted": False, "reason": "another operator controls the gamepad"})
+                await ws.close(code=1008)
+                return
+            control_owner = ws
+        await ws.send_json({"accepted": True})
+        try:
+            while True:
+                if not authorized(session):
+                    break
+                try:
+                    sample = await asyncio.wait_for(ws.receive_json(), timeout=0.3)
+                except asyncio.TimeoutError:
+                    break
+                if not isinstance(sample, dict):
+                    break
+                runtime.node.send_gamepad(sample.get("axes"), sample.get("buttons"))
+        except (WebSocketDisconnect, ValueError, TypeError):
+            pass
+        finally:
+            runtime.node.neutral()
+            async with control_lock:
+                if control_owner is ws:
+                    control_owner = None
+            try:
+                await ws.close()
+            except RuntimeError:
+                pass
+
+    app.mount("/assets", StaticFiles(directory=static_dir / "assets"), name="assets")
+
+    @app.get("/")
+    async def index():
+        return FileResponse(static_dir / "index.html")
+
+    return app
+
+
+def main():
+    operator_token = os.environ.get("GO2_MONITOR_TOKEN", "")
+    cert = os.environ.get("GO2_MONITOR_TLS_CERT", "")
+    key = os.environ.get("GO2_MONITOR_TLS_KEY", "")
+    if len(operator_token) < 16:
+        raise SystemExit("GO2_MONITOR_TOKEN must contain at least 16 characters")
+    if not Path(cert).is_file() or not Path(key).is_file():
+        raise SystemExit("GO2_MONITOR_TLS_CERT and GO2_MONITOR_TLS_KEY must name existing files")
+    static_dir = Path(get_package_share_directory("go2_status_web")) / "web"
+    if not (static_dir / "index.html").is_file():
+        raise SystemExit("Web UI missing; build web/ with npm before colcon build")
+    runtime = RosRuntime()
+    try:
+        uvicorn.run(create_app(operator_token, static_dir, runtime), host=os.environ.get("GO2_MONITOR_HOST", "0.0.0.0"),
+                    port=int(os.environ.get("GO2_MONITOR_PORT", "8443")), ssl_certfile=cert, ssl_keyfile=key,
+                    access_log=False)
+    finally:
+        runtime.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from env.environment import Environment
 from dataclasses import dataclass, field
 import threading
@@ -10,9 +12,16 @@ from utils.locomotion_mode import (
     TOPIC_LOCOMOTION_MODE,
     LocomotionMode,
 )
-from utils.mujoco_visualizer import MujocoVisualizer
 from utils.velocity_commands import apply_velocity_deadzone
-import pygame
+from typing import TYPE_CHECKING
+
+try:
+    import pygame
+except ImportError:
+    pygame = None
+
+if TYPE_CHECKING:
+    from utils.mujoco_visualizer import MujocoVisualizer
 
 
 # Device-add/remove notifications are delivered through pygame's event queue.
@@ -158,6 +167,7 @@ class Pose2dCommand(Command):
         """Visualize the 2D pose command in the environment"""
         if not self.cfg.visualize:
             return
+        from utils.mujoco_visualizer import MujocoVisualizer
         
         # Get command position and yaw
         command_pos = self.command_w[:3]
@@ -223,6 +233,8 @@ class GameControllerPose2dCommand(Pose2dCommand):
 
     def _init_controller(self):
         """Discover and initialize a controller, if one is currently connected."""
+        if getattr(self.env, "browser_gamepad_source", None) is not None or pygame is None:
+            return
         if time.monotonic() < self._next_controller_retry_time:
             return
         try:
@@ -255,6 +267,9 @@ class GameControllerPose2dCommand(Pose2dCommand):
     
     def read_controller_input(self):
         """Read input from the game controller"""
+        browser_source = getattr(self.env, "browser_gamepad_source", None)
+        if browser_source is not None:
+            return -browser_source.get_axis(self.cfg.x_axis), -browser_source.get_axis(self.cfg.y_axis)
         if not self.has_controller:
             # Try to initialize the controller if it's not available
             self._init_controller()
@@ -289,6 +304,9 @@ class GameControllerPose2dCommand(Pose2dCommand):
             return 0.0, 0.0
     
     def is_a_button_pressed(self):
+        browser_source = getattr(self.env, "browser_gamepad_source", None)
+        if browser_source is not None:
+            return browser_source.get_button(self.cfg.a_button_index)
         """Check if the A button is pressed"""
         if not self.has_controller or self.controller is None:
             return False
@@ -465,6 +483,8 @@ class GameControllerVelocityCommand(Command):
 
     def _init_controller(self):
         """Discover and initialize a controller, if one is currently connected."""
+        if getattr(self.env, "browser_gamepad_source", None) is not None or pygame is None:
+            return
         if time.monotonic() < self._next_controller_retry_time:
             return
         try:
@@ -496,6 +516,9 @@ class GameControllerVelocityCommand(Command):
             self._next_controller_retry_time = time.monotonic() + CONTROLLER_RECONNECT_INTERVAL_S
 
     def _read_axis(self, axis_index: int):
+        browser_source = getattr(self.env, "browser_gamepad_source", None)
+        if browser_source is not None:
+            return browser_source.get_axis({3: 2, 4: 3}.get(axis_index, axis_index))
         if not self.has_controller:
             self._init_controller()
             if not self.has_controller:
@@ -560,6 +583,7 @@ class GameControllerVelocityCommand(Command):
         """Draw the commanded planar velocity as an arrow above the robot base."""
         if not self.cfg.visualize:
             return
+        from utils.mujoco_visualizer import MujocoVisualizer
 
         linear_velocity = self._command[:2]
         speed = torch.linalg.vector_norm(linear_velocity).item()
@@ -862,6 +886,9 @@ class GameControllerPolicyHybridVelocityCommand(GameControllerVelocityCommand):
             self._policy_vel_last_recv_time = time.monotonic()
 
     def _read_toggle_button(self) -> bool:
+        browser_source = getattr(self.env, "browser_gamepad_source", None)
+        if browser_source is not None:
+            return browser_source.get_button(self.cfg.toggle_button_index)
         if not self.has_controller or self.controller is None:
             return False
         try:
@@ -918,3 +945,7 @@ class GameControllerPolicyHybridVelocityCommand(GameControllerVelocityCommand):
                 self._command = self._target_command.clone()
         else:
             super().update()
+            browser_source = getattr(self.env, "browser_gamepad_source", None)
+            if browser_source is not None and not browser_source.manual_enabled():
+                self._target_command.zero_()
+                self._command.zero_()

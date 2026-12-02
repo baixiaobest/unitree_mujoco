@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""ROS 2 ownership of the existing Go2 controller and posture transitions."""
+
+from __future__ import annotations
+
+import os
+import queue
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import rclpy
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+from geometry_msgs.msg import TwistStamped
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from sensor_msgs.msg import Joy
+from std_msgs.msg import UInt8
+from std_srvs.srv import Trigger
+
+from go2_locomotion_controller.gamepad import BrowserGamepadSource
+
+
+@dataclass
+class PostureRequest:
+    name: str
+    done: threading.Event = field(default_factory=threading.Event)
+    success: bool = False
+    message: str = ""
+    cancelled: bool = False
+
+
+class ControllerNode(Node):
+    def __init__(self) -> None:
+        super().__init__("go2_locomotion_controller")
+        defaults = {
+            "run_mode": "hardware", "model_path": "", "policy_mode": "velocity_control",
+            "device": "cuda", "rate": 50.0, "kp": 30.0, "kd": 0.5,
+            "dds_domain_id": 0, "dds_interface": "enp108s0", "logging": False,
+            "log_dir": str(Path.home() / ".local/share/go2_control/logs"),
+            "cpu_affinity": "", "sim_scene_path": "",
+            "input_source": "browser",
+        }
+        for name, value in defaults.items():
+            self.declare_parameter(name, value)
+        self.config = {name: self.get_parameter(name).value for name in defaults}
+        if self.config["run_mode"] not in ("hardware", "simulation"):
+            raise ValueError("run_mode must be hardware or simulation")
+        if self.config["policy_mode"] not in ("position_control", "velocity_control"):
+            raise ValueError("invalid policy_mode")
+        if self.config["input_source"] not in ("browser", "local"):
+            raise ValueError("input_source must be browser or local")
+        if self.config["policy_mode"] == "position_control" and self.config["input_source"] == "browser":
+            raise ValueError("position_control requires input_source=local")
+        if not Path(self.config["model_path"]).is_file():
+            raise ValueError(f"TorchScript model not found: {self.config['model_path']}")
+        if self.config["rate"] <= 0:
+            raise ValueError("rate must be positive")
+        if self.config["cpu_affinity"]:
+            cpus = set()
+            for part in str(self.config["cpu_affinity"]).split(","):
+                bounds = [int(x) for x in part.split("-")]
+                cpus.update(range(bounds[0], bounds[-1] + 1))
+            os.sched_setaffinity(0, cpus)
+
+        self.gamepad = BrowserGamepadSource()
+        self._requests: queue.Queue[PostureRequest] = queue.Queue(maxsize=1)
+        self._stop = threading.Event()
+        self._fault: str | None = None
+        self._state = "starting"
+        self._step_overruns = 0
+        self._env = None
+        self._sim = None
+        self._group = ReentrantCallbackGroup()
+        self.create_subscription(Joy, "/go2/teleop/joy", self._on_joy, 10)
+        self.create_service(Trigger, "/go2/stand_up", self._stand_up, callback_group=self._group)
+        self.create_service(Trigger, "/go2/lay_down", self._lay_down, callback_group=self._group)
+        self._posture_pub = self.create_publisher(UInt8, "/go2/posture", 10)
+        self._mode_pub = self.create_publisher(UInt8, "/go2/locomotion_mode", 10)
+        self._command_pub = self.create_publisher(TwistStamped, "/go2/active_cmd_vel", 10)
+        self._diagnostics_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
+        self.create_timer(0.1, self._publish_status)
+        self._worker = threading.Thread(target=self._run_control, name="go2_control", daemon=False)
+        self._worker.start()
+
+    def _on_joy(self, msg: Joy) -> None:
+        if self.config["input_source"] == "browser":
+            self.gamepad.update(msg.axes, msg.buttons)
+
+    def _stand_up(self, _request, response):
+        return self._request_posture("stand_up", response)
+
+    def _lay_down(self, _request, response):
+        return self._request_posture("lay_down", response)
+
+    def _request_posture(self, name, response):
+        if self._fault or self._stop.is_set():
+            response.success, response.message = False, self._fault or "controller stopping"
+            return response
+        if self._state in ("stand_up", "lay_down"):
+            response.success, response.message = False, "posture transition in progress"
+            return response
+        request = PostureRequest(name)
+        try:
+            self._requests.put_nowait(request)
+        except queue.Full:
+            response.success, response.message = False, "posture transition already pending"
+            return response
+        if not request.done.wait(timeout=90.0):
+            request.cancelled = True
+            response.success, response.message = False, "posture response timed out; outcome unknown, check /go2/posture"
+            return response
+        response.success, response.message = request.success, request.message
+        return response
+
+    def _state_fresh(self) -> bool:
+        if self._env is None:
+            return False
+        last = self._env.robot_comm.last_low_state_monotonic
+        return last is not None and time.monotonic() - last <= 0.2
+
+    def _process_request(self) -> None:
+        try:
+            request = self._requests.get_nowait()
+        except queue.Empty:
+            return
+        if request.cancelled:
+            request.done.set()
+            return
+        try:
+            if not self._state_fresh():
+                raise RuntimeError("LowState is stale")
+            self._state = request.name
+            request.success = bool(self._env.execute_posture_command(request.name, require_stationary=True))
+            request.message = "completed" if request.success else "stationary check or motion failed"
+        except Exception as exc:
+            request.message = str(exc)
+        finally:
+            self._state = "running"
+            request.done.set()
+
+    def _run_control(self) -> None:
+        from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+        from robot_comm.robot_communication import RobotCommunication
+        from env.go2_hardware_environment import GO2HardwareEnvironment
+
+        try:
+            cfg = self.config
+            ChannelFactoryInitialize(int(cfg["dds_domain_id"]), str(cfg["dds_interface"]))
+
+            if cfg["run_mode"] == "simulation":
+                class SimulationEnvironment(GO2HardwareEnvironment):
+                    def _init_unitree_services(self):
+                        pass  # no high-level SDK services in MuJoCo
+
+                env_type = SimulationEnvironment
+            else:
+                env_type = GO2HardwareEnvironment
+
+            robot_comm = RobotCommunication(device=cfg["device"])
+            self._env = env_type(
+                robot_comm=robot_comm, model_path=cfg["model_path"], device=cfg["device"],
+                kp=cfg["kp"], kd=cfg["kd"], rate=cfg["rate"],
+                log_dir=cfg["log_dir"], enable_logging=cfg["logging"],
+                policy_mode=cfg["policy_mode"], runtime_mode=cfg["run_mode"],
+                browser_gamepad_source=self.gamepad if cfg["input_source"] == "browser" else None,
+            )
+            if cfg["run_mode"] == "simulation":
+                from env.hardware_simulation_environment import HardwareSimulationEnvironment
+
+                node = self
+
+                class RosSimulationEnvironment(HardwareSimulationEnvironment):
+                    def __init__(self, control_rate, **kwargs):
+                        super().__init__(**kwargs)
+                        self.control_period = 1.0 / control_rate
+                        self.next_control_time = 0.0
+
+                    def simulation_step(self):
+                        node._process_request()
+                        # Physics runs at the MuJoCo timestep; policy inference runs
+                        # at the requested controller rate.
+                        if self.mj_data.time + self.mj_model.opt.timestep >= self.next_control_time:
+                            super().simulation_step()
+                            self.next_control_time += self.control_period
+                        else:
+                            with self.locker:
+                                import mujoco
+                                mujoco.mj_step(self.mj_model, self.mj_data)
+
+                scene = cfg["sim_scene_path"]
+                if not Path(scene).is_file():
+                    raise ValueError("sim_scene_path must point to a MuJoCo scene")
+                self._sim = RosSimulationEnvironment(control_rate=cfg["rate"], scene_path=scene)
+                self._sim.hardware_env = self._env
+                self._sim.start()
+                self._state = "running"
+                while not self._stop.is_set() and self._sim.running:
+                    time.sleep(0.05)
+                if self._sim.error is not None:
+                    raise RuntimeError(f"MuJoCo simulation stopped: {self._sim.error}")
+            else:
+                deadline = time.monotonic() + 5.0
+                while not self._state_fresh() and time.monotonic() < deadline and not self._stop.is_set():
+                    time.sleep(0.05)
+                if not self._state_fresh():
+                    raise RuntimeError("no fresh LowState within 5 seconds")
+                self._env.initialize_control_session()
+                self._state = "running"
+                period = 1.0 / cfg["rate"]
+                while not self._stop.is_set():
+                    start = time.perf_counter()
+                    self._process_request()
+                    if not self._state_fresh():
+                        raise RuntimeError("LowState stale for more than 0.2 seconds")
+                    self._env.step()
+                    elapsed = time.perf_counter() - start
+                    self._step_overruns += elapsed > period
+                    self._stop.wait(max(0.0, period - elapsed))
+        except Exception as exc:
+            self._fault = str(exc)
+            self._state = "fault"
+            self.get_logger().error(f"Controller stopped: {exc}")
+        finally:
+            while True:
+                try:
+                    request = self._requests.get_nowait()
+                    request.message = self._fault or "controller stopped"
+                    request.done.set()
+                except queue.Empty:
+                    break
+            if self._sim is not None:
+                self._sim.pause()
+            if self._fault is None and self._env is not None and self._env.is_standing and self._state_fresh():
+                try:
+                    if not self._env.execute_posture_command("lay_down"):
+                        self.get_logger().error("Shutdown lay-down did not complete")
+                except Exception as exc:
+                    self.get_logger().error(f"Shutdown lay-down failed: {exc}")
+            if self._sim is not None:
+                self._sim.stop()
+            if self._env is not None:
+                self._env.cleanup()
+            self.gamepad.clear()
+
+    def _publish_status(self) -> None:
+        if self._env is not None:
+            self._posture_pub.publish(UInt8(data=int(self._env.posture_state)))
+            mode = self._env.command_manager
+            if mode is not None:
+                try:
+                    command = mode.get_command("game_controller_velocity_command")
+                    twist = TwistStamped()
+                    twist.header.stamp = self.get_clock().now().to_msg()
+                    twist.header.frame_id = "base_link"
+                    twist.twist.linear.x = float(command[0].item())
+                    twist.twist.linear.y = float(command[1].item())
+                    twist.twist.angular.z = float(command[2].item())
+                    self._command_pub.publish(twist)
+                    hybrid = next((item for name, item in mode.command_instances
+                                   if name == "game_controller_velocity_command"), None)
+                    if hybrid is not None:
+                        self._mode_pub.publish(UInt8(data=int(hybrid._mode)))
+                except Exception:
+                    pass
+        diagnostic = DiagnosticStatus()
+        diagnostic.name = "go2_locomotion_controller"
+        diagnostic.hardware_id = "go2"
+        diagnostic.level = DiagnosticStatus.ERROR if self._fault else (
+            DiagnosticStatus.OK if self._state == "running" else DiagnosticStatus.WARN
+        )
+        diagnostic.message = self._fault or self._state
+        diagnostic.values = [KeyValue(key="low_state_fresh", value=str(self._state_fresh())),
+                             KeyValue(key="step_overruns", value=str(self._step_overruns))]
+        message = DiagnosticArray()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.status = [diagnostic]
+        self._diagnostics_pub.publish(message)
+
+    def close(self) -> None:
+        self._stop.set()
+        self._worker.join(timeout=120.0)
+        if self._worker.is_alive():
+            self.get_logger().error("Controller worker did not stop within 120 seconds")
+
+
+def main() -> None:
+    rclpy.init()
+    node = ControllerNode()
+    executor = MultiThreadedExecutor(num_threads=3)
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.close()
+        executor.shutdown()
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()

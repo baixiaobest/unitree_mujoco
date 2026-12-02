@@ -1,6 +1,7 @@
 from typing import Dict, List, Union, Optional
 import torch
 import threading
+import time
 import utils.math_utils as math_utils
 from unitree_sdk2py.core.channel import ChannelSubscriber, ChannelPublisher
 from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowCmd_, LowState_
@@ -23,6 +24,7 @@ class RobotCommunication:
         self.device = torch.device(device)
         self.low_state_lock = threading.RLock()
         self.low_state_tick: int | None = None
+        self.last_low_state_monotonic: float | None = None
         
         # Add CRC calculator
         self.crc = CRC()
@@ -128,6 +130,7 @@ class RobotCommunication:
             list(msg.imu_state.accelerometer), dtype=torch.float32, device=self.device
         )
         self.low_state_tick = int(msg.tick)
+        self.last_low_state_monotonic = time.monotonic()
     
     def _high_state_handler(self, msg: SportModeState_) -> None:
         """Handler for high state messages from the robot
@@ -230,3 +233,9 @@ class RobotCommunication:
         if self.previous_position_commands is None:
             return None
         return torch.tensor(self.previous_position_commands, dtype=torch.float32, device=self.device)
+
+    def close(self) -> None:
+        """Stop DDS callbacks before the control process exits."""
+        self.low_state_subscriber.Close()
+        self.high_state_subscriber.Close()
+        self.low_cmd_publisher.Close()

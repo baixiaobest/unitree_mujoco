@@ -1,0 +1,54 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
+
+from go2_status_web.server import create_app
+from go2_status_web.ros_adapter import MonitorRosAdapter
+
+
+class FakeRosNode:
+    def __init__(self):
+        self.last = None
+
+    def snapshot(self):
+        return {"posture": {"value": 0}}
+
+    def send_gamepad(self, axes, buttons):
+        self.last = (axes, buttons)
+
+    def neutral(self):
+        self.last = ([0] * 4, [False] * 16)
+
+    async def posture(self, name):
+        return {"success": True, "message": name}
+
+
+def test_authenticated_control_and_neutral_on_disconnect():
+    node = FakeRosNode()
+    static_dir = Path(__file__).resolve().parents[1] / "web/dist"
+    app = create_app("0123456789abcdef", static_dir, SimpleNamespace(node=node))
+    with TestClient(app, base_url="https://testserver") as client:
+        assert client.get("/api/status").status_code == 401
+        assert client.post("/api/login", json={"token": "wrong"}).status_code == 401
+        assert client.post("/api/login", json={"token": "0123456789abcdef"}).status_code == 200
+        assert client.get("/api/status").json()["posture"]["value"] == 0
+        assert client.post("/api/posture/stand").status_code == 403
+        assert client.post("/api/posture/stand", headers={"Origin": "https://testserver"}).json()["success"]
+        headers = {"Origin": "https://testserver", "Cookie": f"go2_session={client.cookies.get('go2_session')}"}
+        with client.websocket_connect("/ws/gamepad", headers=headers) as ws:
+            assert ws.receive_json()["accepted"]
+            with client.websocket_connect("/ws/gamepad", headers=headers) as second:
+                assert second.receive_json()["accepted"] is False
+            ws.send_json({"axes": [0.2, 0, 0, 0], "buttons": [False] * 16})
+        assert node.last == ([0] * 4, [False] * 16)
+
+
+def test_diagnostic_level_from_ros_byte():
+    message = DiagnosticArray()
+    status = DiagnosticStatus()
+    status.name = "controller"
+    status.level = DiagnosticStatus.WARN
+    message.status = [status]
+    assert MonitorRosAdapter._diagnostics(message)[0]["level"] == 1

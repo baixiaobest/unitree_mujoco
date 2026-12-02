@@ -13,13 +13,14 @@ from config import SIMULATION_CONFIG as sim_config
 class HardwareSimulationEnvironment:
     """Mujoco simulation environment that controls the hardware environment in lock-step"""
     
-    def __init__(self, simulator_update_time=None):
+    def __init__(self, simulator_update_time=None, scene_path=None):
         """
         simulator_update_time: real time between two simulator step function call.
             this is different from step dt used in the simulation, which is simulated time step.
         """
 
         self.locker = threading.RLock()
+        self.scene_path = scene_path or sim_config["ROBOT_SCENE"]
         
         # Initialize simulation
         self.mj_model, self.mj_data = self.initialize_simulation()
@@ -35,6 +36,7 @@ class HardwareSimulationEnvironment:
         
         # Track simulation state
         self.running = False
+        self.error = None
         self.elapsed_time = 0
         self.steps = 0
 
@@ -58,7 +60,7 @@ class HardwareSimulationEnvironment:
         self._hardware_env = hardware_env
 
     def initialize_simulation(self):
-        mj_model = mujoco.MjModel.from_xml_path(sim_config["ROBOT_SCENE"])
+        mj_model = mujoco.MjModel.from_xml_path(self.scene_path)
         mj_data = mujoco.MjData(mj_model)
         mj_model.opt.timestep = sim_config["SIMULATE_DT"]
 
@@ -110,6 +112,15 @@ class HardwareSimulationEnvironment:
         return callback
         
     def simulation_thread(self):
+        try:
+            self._simulation_thread_impl()
+        except Exception as exc:
+            self.error = exc
+            print(f"Simulation failed: {exc}")
+        finally:
+            self.running = False
+
+    def _simulation_thread_impl(self):
         """Main simulation thread"""
         # Wait for the viewer to initialize
         time.sleep(0.2)
@@ -184,11 +195,17 @@ class HardwareSimulationEnvironment:
         self.view_thread.start()
         print("Lock-step simulation started with MuJoCo viewer")
         
-    def stop(self):
-        """Stop the simulation threads"""
+    def pause(self):
+        """Stop the simulation threads while retaining DDS for posture motion."""
         self.running = False
         if hasattr(self, 'sim_thread') and self.sim_thread.is_alive():
             self.sim_thread.join()
         if hasattr(self, 'view_thread') and self.view_thread.is_alive():
             self.view_thread.join()
+
+    def stop(self):
+        """Stop the simulation and release its DDS and viewer resources."""
+        self.pause()
+        self.unitree_bridge.close()
+        self.viewer.close()
         print("Simulation stopped")

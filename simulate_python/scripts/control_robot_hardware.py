@@ -134,7 +134,6 @@ def main():
     args = parse_args()
 
     from env.go2_hardware_environment import GO2HardwareEnvironment
-    from env.hardware_simulation_environment import HardwareSimulationEnvironment
     from robot_comm.robot_communication import RobotCommunication
     from unitree_sdk2py.core.channel import ChannelFactoryInitialize
 
@@ -176,14 +175,21 @@ def main():
                 check=True,
             )
         if is_simulation:
+            from env.hardware_simulation_environment import HardwareSimulationEnvironment
             sim_env = HardwareSimulationEnvironment(simulator_update_time=0.02)
             sim_env.hardware_env = env
             try:
                 sim_env.start()
                 while sim_env.running:
                     time.sleep(0.1)
+            except KeyboardInterrupt:
+                pass
             finally:
                 sim_env.stop()
+                env.cleanup()
+                pygame = sys.modules.get("pygame")
+                if pygame is not None and pygame.get_init():
+                    pygame.quit()
             return
 
         env.run()

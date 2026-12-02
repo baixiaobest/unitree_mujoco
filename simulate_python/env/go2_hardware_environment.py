@@ -41,8 +41,9 @@ class GO2HardwareEnvironment(Go2Environment):
     
     def __init__(self, robot_comm, model_path, device="cpu", up_down_test=False, rate=200, kp=25.0, kd=0.5,
                  log_dir="logs", log_frequency=10, enable_logging=True, policy_mode="position_control",
-                 runtime_mode="hardware", debug_print=False):
+                 runtime_mode="hardware", debug_print=False, browser_gamepad_source=None):
         super().__init__(robot_comm, device, kp=kp, kd=kd)
+        self.browser_gamepad_source = browser_gamepad_source
 
         self.model_path = model_path
         self.up_down_test = up_down_test
@@ -128,6 +129,10 @@ class GO2HardwareEnvironment(Go2Environment):
         if command_name is not None:
             self._pending_remote_command = command_name
 
+    @property
+    def posture_state(self) -> RobotPostureState:
+        return self._robot_posture_state
+
     def _write_robot_posture_state(self) -> None:
         posture_msg = UwbSwitch_default()
         posture_msg.enabled = int(self._robot_posture_state)
@@ -151,11 +156,14 @@ class GO2HardwareEnvironment(Go2Environment):
         """Set an optional simulation-step callback used during stand-up and lay-down sequences."""
         self._posture_motion_step_callback = callback
 
-    def _wait_for_robot_state(self):
+    def _wait_for_robot_state(self, timeout_sec=10.0):
         """Block until the joint-state subscriber has received the first valid state."""
         print("Waiting for robot state...")
+        deadline = perf_counter() + timeout_sec
         joint_state = self._robot_comm.get_joint_state()
         while len(joint_state["positions"]) == 0:
+            if perf_counter() >= deadline:
+                raise TimeoutError("robot LowState did not arrive")
             sleep(0.1)
             joint_state = self._robot_comm.get_joint_state()
 
@@ -170,24 +178,27 @@ class GO2HardwareEnvironment(Go2Environment):
             return False
 
         if command_name == "stand_up":
-            print("Received remote stand-up command from status monitor" if require_stationary else "Starting stand-up command")
+            print("Received remote stand-up command" if require_stationary else "Starting stand-up command")
             if not self.is_standing:
                 if stand_up_hold_time is None:
-                    self.hardware_stand_up(sim_step_callback=self._posture_motion_step_callback)
+                    succeeded = self.hardware_stand_up(sim_step_callback=self._posture_motion_step_callback)
                 else:
-                    self.hardware_stand_up(
+                    succeeded = self.hardware_stand_up(
                         hold_time=stand_up_hold_time,
                         sim_step_callback=self._posture_motion_step_callback,
                     )
+                if not succeeded:
+                    return False
             self.robot_initialized = True
             if self._estimated_odometry_publisher is not None:
                 self._estimated_odometry_publisher.reset_time_reference()
             return True
 
         if command_name == "lay_down":
-            print("Received remote lay-down command from status monitor" if require_stationary else "Starting lay-down command")
+            print("Received remote lay-down command" if require_stationary else "Starting lay-down command")
             if not self.is_laid_down:
-                self.hardware_lay_down(sim_step_callback=self._posture_motion_step_callback)
+                if not self.hardware_lay_down(sim_step_callback=self._posture_motion_step_callback):
+                    return False
             self.robot_initialized = False
             if self._estimated_odometry_publisher is not None:
                 self._estimated_odometry_publisher.reset_time_reference()
@@ -473,6 +484,7 @@ class GO2HardwareEnvironment(Go2Environment):
             wait_count += 1
             if wait_count > 50:  # 5 seconds timeout
                 print("Timeout waiting for robot state")
+                self._set_robot_posture_state(RobotPostureState.LAID_DOWN, force_publish=True)
                 return False
         
         # Store start position for the sequence
@@ -486,7 +498,8 @@ class GO2HardwareEnvironment(Go2Environment):
             progress = i / (total_steps - 1)
             target_pos = self.compute_standup_position(progress)
             
-            self._robot_comm.send_position_commands(target_pos, self.num_joints, kp=40.0, kd=1.0)
+            if not self._robot_comm.send_position_commands(target_pos, self.num_joints, kp=40.0, kd=1.0):
+                return False
             self._maybe_publish_robot_posture_state()
             
             # Call simulation step callback if provided
@@ -506,7 +519,8 @@ class GO2HardwareEnvironment(Go2Environment):
         print(f"Holding final stand position for {hold_time} seconds...")
         hold_start_time = time()
         while time() - hold_start_time < hold_time:
-            self._robot_comm.send_position_commands(final_stand_position, self.num_joints, kp=40.0, kd=1.0)
+            if not self._robot_comm.send_position_commands(final_stand_position, self.num_joints, kp=40.0, kd=1.0):
+                return False
             self._maybe_publish_robot_posture_state()
             
             # Call simulation step callback if provided
@@ -545,7 +559,8 @@ class GO2HardwareEnvironment(Go2Environment):
             progress = i / (total_steps - 1)
             target_pos = self.compute_laydown_position(progress)
             
-            self._robot_comm.send_position_commands(target_pos, self.num_joints, kp=40.0, kd=1.0)
+            if not self._robot_comm.send_position_commands(target_pos, self.num_joints, kp=40.0, kd=1.0):
+                return False
             self._maybe_publish_robot_posture_state()
             
             # Call simulation step callback if provided
@@ -590,7 +605,8 @@ class GO2HardwareEnvironment(Go2Environment):
         self.desired_positions = self.joint_map.policy_to_unitree(policy_action, self.joint_scale, self.joints_offset)
         
         # Send commands to the robot
-        self._robot_comm.send_position_commands(self.desired_positions, self.num_joints, kp=self.Kp, kd=self.Kd)
+        if not self._robot_comm.send_position_commands(self.desired_positions, self.num_joints, kp=self.Kp, kd=self.Kd):
+            raise RuntimeError("failed to publish Unitree position command")
         
         # Store policy output for observation
         self._last_policy_output = policy_action.detach()
@@ -722,4 +738,16 @@ class GO2HardwareEnvironment(Go2Environment):
         """Clean up resources"""
         if self.enable_logging and self.logger:
             self.logger.close()
+        self.status_monitor_command_subscriber.Close()
+        self.robot_posture_publisher.Close()
+        self.controller_command_debug_publisher.Close()
+        if self._estimated_odometry_publisher is not None:
+            self._estimated_odometry_publisher.publisher.Close()
+        if self.command_manager is not None:
+            for _, command in self.command_manager.command_instances:
+                for name in ("_vel_cmd_subscriber", "_mode_publisher"):
+                    channel = getattr(command, name, None)
+                    if channel is not None:
+                        channel.Close()
+        self.robot_comm.close()
         print("Resources cleaned up")

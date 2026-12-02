@@ -103,6 +103,15 @@ class UnitreeSdk2Bridge:
             "left": 15,
         }
 
+    def close(self):
+        """Stop simulation DDS callbacks and publishers before MuJoCo is released."""
+        self.low_cmd_suber.Close()
+        for thread in (self.lowStateThread, self.HighStateThread, self.WirelessControllerThread):
+            thread.Wait(2.0)
+        self.low_state_puber.Close()
+        self.high_state_puber.Close()
+        self.wireless_controller_puber.Close()
+
     def LowCmdHandler(self, msg: LowCmd_):
         if self.mj_data != None:
             for i in range(self.num_motor):

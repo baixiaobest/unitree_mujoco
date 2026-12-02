@@ -1,0 +1,9 @@
+{
+  "name": "go2-status-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {"build": "vite build", "dev": "vite --host 127.0.0.1"},
+  "dependencies": {"react": "^18.3.1", "react-dom": "^18.3.1"},
+  "devDependencies": {"vite": "^8.4.1"}
+}

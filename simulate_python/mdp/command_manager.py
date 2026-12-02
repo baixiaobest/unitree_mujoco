@@ -1,7 +1,12 @@
+from __future__ import annotations
+
 from env.environment import Environment
 from dataclasses import dataclass
 import torch
-from utils.mujoco_visualizer import MujocoVisualizer
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from utils.mujoco_visualizer import MujocoVisualizer
 from mdp.commands import Command, CommandConfig
 
 

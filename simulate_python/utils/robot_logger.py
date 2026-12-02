@@ -5,7 +5,6 @@ import json
 import torch
 import numpy as np
 from pathlib import Path
-import matplotlib.pyplot as plt
 
 class RobotLogger:
     def __init__(self, log_dir="logs", log_frequency=1, flush_frequency=50, metadata=None):

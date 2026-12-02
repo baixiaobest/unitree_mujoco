@@ -1,0 +1,96 @@
+# Go2 ROS 2 locomotion controller
+
+This package runs the existing `simulate_python` policy and Unitree DDS control code under a ROS 2 node. The same `run_mode:=hardware` launch works on a laptop connected to the Go2 or on Jetson. `run_mode:=simulation` uses the existing lockstep MuJoCo environment.
+
+## Build
+
+Use a Python environment containing ROS 2 Humble, PyTorch, `unitree_sdk2py`, and NumPy. Simulation also needs MuJoCo and pygame in the Python interpreter used by ROS (here `/usr/bin/python3`). Install the tested versions on the laptop with:
+
+```bash
+/usr/bin/python3 -m pip install --user mujoco==3.17.0 pygame==2.6.1
+```
+
+The optional web monitor needs FastAPI and Uvicorn; build its static UI first:
+
+```bash
+cd source/unitree_mujoco/ros2_ws/src/go2_status_web/web
+npm ci
+npm run build
+cd ../../..
+source /opt/ros/humble/setup.bash
+colcon build --packages-up-to go2_locomotion_controller go2_status_web
+source install/setup.bash
+```
+
+The launch defaults to the same TorchScript model as `simulate_python/scripts/control_robot_hardware.py`: `logs/rsl_rl/ObstacleAvoidance/Locomotion/locomotion_velocity_estimator_jit.pt` at the IsaacLab repository root. If that file is unavailable, it looks for `~/.local/share/go2_control/models/locomotion_velocity_estimator_jit.pt`. Set `GO2_MODEL_PATH` or pass `model_path:=/absolute/path/to/model.pt` to override the default. The launch file installs the Go2 MuJoCo scene and assets into the package share directory.
+
+```bash
+ros2 launch go2_locomotion_controller controller.launch.py \
+  run_mode:=simulation device:=cpu \
+  dds_interface:=wlo1
+
+ros2 launch go2_locomotion_controller controller.launch.py \
+  run_mode:=hardware device:=cuda \
+  dds_interface:=YOUR_ROBOT_NETWORK_INTERFACE
+```
+
+The default hardware DDS domain is `0`; the simulation DDS domain is `1`. `ROS_DOMAIN_ID` controls ROS discovery separately. Set `input_source:=browser` (default) for web gamepad control. `input_source:=local` uses the existing pygame controller, and is required for `policy_mode:=position_control`.
+
+In simulation mode, MuJoCo physics advances at its configured 5 ms timestep while the policy runs at `rate` (50 Hz by default). The loop targets real time; a laptop can still run slower if physics, rendering, DDS, and policy inference together exceed the available CPU time.
+
+Headless posture commands:
+
+```bash
+ros2 service call /go2/stand_up std_srvs/srv/Trigger '{}'
+ros2 service call /go2/lay_down std_srvs/srv/Trigger '{}'
+```
+
+The controller publishes `/go2/posture` (`UInt8`: 0 laid down, 1 standing, 2 standing up, 3 laying down, 4 stand holding), `/go2/locomotion_mode` (`UInt8`: 0 controller, 1 navigation), `/go2/active_cmd_vel` (`TwistStamped`), and `/diagnostics`. The launch starts the existing `imu_bridge` for `/joint_states`, `/imu/data_raw`, `/odom`, and `/estimated_velocity`. Do not start a second `imu_bridge` or `odom_bridge` publishing those topics.
+
+Browser input is `/go2/teleop/joy` (`sensor_msgs/Joy`) with standard Gamepad API axes `[left_x, left_y, right_x, right_y]` and buttons (A index 0, RB index 5). RB gates manual velocity; a sample older than 250 ms is ignored. The browser does not publish Unitree `rt/lowcmd`.
+
+## Web monitor
+
+Run the ROS controller and web server on the Jetson. Open the website from a laptop on the same LAN. The laptop needs to trust the Jetson's HTTPS certificate; the browser does not need ROS installed.
+
+### Laptop: create and copy the certificate
+
+Replace the example IP and SSH user. Use the same IP in the certificate and browser URL. If you use a hostname instead, include that hostname in the `mkcert` command.
+
+```bash
+sudo apt install mkcert libnss3-tools
+mkcert -install
+JETSON_IP=192.168.0.50
+JETSON_USER=ubuntu
+mkdir -p ~/go2-tls
+cd ~/go2-tls
+mkcert -cert-file go2.pem -key-file go2-key.pem "$JETSON_IP"
+ssh "$JETSON_USER@$JETSON_IP" 'mkdir -p ~/.config/go2-monitor && chmod 700 ~/.config/go2-monitor'
+scp go2.pem go2-key.pem "$JETSON_USER@$JETSON_IP":~/.config/go2-monitor/
+ssh "$JETSON_USER@$JETSON_IP" 'chmod 600 ~/.config/go2-monitor/go2-key.pem'
+```
+
+Keep mkcert's `rootCA-key.pem` on the laptop. Copy only `go2.pem` and `go2-key.pem` to the Jetson. Do not commit certificates, private keys, or the operator token.
+
+### Jetson: start the web server
+
+Run the controller in one terminal. In another terminal, source the same ROS workspace and use the same `ROS_DOMAIN_ID` as the controller:
+
+```bash
+source /opt/ros/humble/setup.bash
+source /path/to/ros2_ws/install/setup.bash
+export ROS_DOMAIN_ID=0  # change this if the controller uses another ROS_DOMAIN_ID
+export GO2_MONITOR_TLS_CERT="$HOME/.config/go2-monitor/go2.pem"
+export GO2_MONITOR_TLS_KEY="$HOME/.config/go2-monitor/go2-key.pem"
+export GO2_MONITOR_TOKEN="$(openssl rand -hex 32)"
+echo "$GO2_MONITOR_TOKEN"
+ros2 run go2_status_web server
+```
+
+### Laptop: sign in and drive
+
+Open `https://JETSON_IP:8443/` using the IP entered above, then enter the token printed on the Jetson. The token changes each time the `openssl` command runs. If the browser shows a certificate warning, check that `mkcert -install` succeeded and that the URL matches the certificate.
+
+Select **Take control**, press a gamepad button so the browser detects it, and hold RB to drive manually. Press A to switch controller/navigation mode. Select **Release control** when finished. Stand-up and lay-down require the robot to be stationary; wait for it to settle if a request is rejected.
+
+The original PyQt monitor remains in `simulate_python/scripts/status_monitor.py` for comparison during migration. It uses DDS directly; the website uses ROS topics and services.
