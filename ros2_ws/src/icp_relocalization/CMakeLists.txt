@@ -45,7 +45,7 @@ ament_target_dependencies(transform_publisher rclcpp std_msgs geometry_msgs tf2 
 
 # Install launch files
 install(
-  DIRECTORY launch rviz
+  DIRECTORY rviz
   DESTINATION share/${PROJECT_NAME}
 )
 
