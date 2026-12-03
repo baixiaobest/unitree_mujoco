@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from env.environment import Go2Environment
 from mdp.observation_manager import ObservationManager, ObservationConfig, ObsItem
 from mdp.observations import *

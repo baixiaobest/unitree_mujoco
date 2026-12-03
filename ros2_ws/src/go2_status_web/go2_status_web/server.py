@@ -138,7 +138,7 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
             except (WebSocketDisconnect, RuntimeError, OSError):
                 pass
 
-    app.mount("/assets", StaticFiles(directory=static_dir / "assets"), name="assets")
+    app.mount("/assets", StaticFiles(directory=static_dir / "assets", follow_symlink=True), name="assets")
 
     @app.get("/model/{kind}/{filename}")
     async def robot_model(kind: str, filename: str, request: Request):

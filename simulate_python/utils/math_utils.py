@@ -12,7 +12,7 @@ import math
 import numpy as np
 import torch
 import torch.nn.functional
-from typing import Literal
+from typing import Literal, Optional
 
 """
 General
@@ -768,7 +768,7 @@ def is_identity_pose(pos: torch.tensor, rot: torch.tensor) -> bool:
 
 @torch.jit.script
 def combine_frame_transforms(
-    t01: torch.Tensor, q01: torch.Tensor, t12: torch.Tensor | None = None, q12: torch.Tensor | None = None
+    t01: torch.Tensor, q01: torch.Tensor, t12: Optional[torch.Tensor] = None, q12: Optional[torch.Tensor] = None
 ) -> tuple[torch.Tensor, torch.Tensor]:
     r"""Combine transformations between two reference frames into a stationary frame.
 
@@ -840,7 +840,7 @@ def rigid_body_twist_transform(
 
 # @torch.jit.script
 def subtract_frame_transforms(
-    t01: torch.Tensor, q01: torch.Tensor, t02: torch.Tensor | None = None, q02: torch.Tensor | None = None
+    t01: torch.Tensor, q01: torch.Tensor, t02: Optional[torch.Tensor] = None, q02: Optional[torch.Tensor] = None
 ) -> tuple[torch.Tensor, torch.Tensor]:
     r"""Subtract transformations between two reference frames into a stationary frame.
 
@@ -969,7 +969,7 @@ def apply_delta_pose(
 
 # @torch.jit.script
 def transform_points(
-    points: torch.Tensor, pos: torch.Tensor | None = None, quat: torch.Tensor | None = None
+    points: torch.Tensor, pos: Optional[torch.Tensor] = None, quat: Optional[torch.Tensor] = None
 ) -> torch.Tensor:
     r"""Transform input points in a given frame to a target frame.
 

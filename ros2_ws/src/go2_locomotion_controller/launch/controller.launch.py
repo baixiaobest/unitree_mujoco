@@ -27,7 +27,7 @@ def _nodes(context):
     if mode not in ("hardware", "simulation"):
         raise ValueError("run_mode must be hardware or simulation")
     domain = value("dds_domain_id") or ("1" if mode == "simulation" else "0")
-    interface = value("dds_interface") or ("wlo1" if mode == "simulation" else "enp108s0")
+    interface = value("dds_interface") or os.environ.get("GO2_DDS_INTERFACE") or ("wlo1" if mode == "simulation" else "enp108s0")
     device = value("device") or ("cpu" if mode == "simulation" else "cuda")
     scene = value("sim_scene_path") or str(Path(get_package_share_directory("go2_locomotion_controller")) / "mujoco_go2/empty_scene.xml")
     parameters = {

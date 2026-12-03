@@ -24,6 +24,8 @@ source install/setup.bash
 
 The launch defaults to the same TorchScript model as `simulate_python/scripts/control_robot_hardware.py`: `logs/rsl_rl/ObstacleAvoidance/Locomotion/locomotion_velocity_estimator_jit.pt` at the IsaacLab repository root. If that file is unavailable, it looks for `~/.local/share/go2_control/models/locomotion_velocity_estimator_jit.pt`. Set `GO2_LOCOMOTION_MODEL_PATH` to override the path, or pass `model_path:=/absolute/path/to/model.pt` when the variable is unset. Navigation uses `GO2_NAVIGATION_MODEL_PATH` when set; otherwise it uses `navigation_policy_path` or `navigation.yaml`. The launch file installs the Go2 MuJoCo scene and assets into the package share directory.
 
+Set `GO2_DDS_INTERFACE` to select the Unitree DDS network interface, for example `export GO2_DDS_INTERFACE=eth0` on the Jetson. An explicit `dds_interface:=...` launch argument takes precedence. This setting applies to hardware and simulation launches.
+
 ```bash
 ros2 launch go2_locomotion_controller controller.launch.py \
   run_mode:=simulation device:=cpu \

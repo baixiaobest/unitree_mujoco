@@ -1,5 +1,7 @@
 """Decode legacy and current policy-estimator TorchScript outputs."""
 
+from __future__ import annotations
+
 import torch
 
 
