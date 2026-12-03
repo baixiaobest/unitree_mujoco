@@ -140,6 +140,22 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
 
     app.mount("/assets", StaticFiles(directory=static_dir / "assets"), name="assets")
 
+    @app.get("/model/{kind}/{filename}")
+    async def robot_model(kind: str, filename: str, request: Request):
+        require_auth(request)
+        if kind == "urdf" and filename == "go2_description.urdf":
+            directory = "urdf"
+        elif kind == "dae" and filename in {
+            "base.dae", "hip.dae", "thigh.dae", "thigh_mirror.dae",
+            "calf.dae", "calf_mirror.dae", "foot.dae",
+        }:
+            directory = "dae"
+        else:
+            raise HTTPException(status_code=404, detail="unknown robot model asset")
+        path = Path(get_package_share_directory("go2_description")) / directory / filename
+        return FileResponse(path, media_type="application/xml" if kind == "urdf" else "model/vnd.collada+xml",
+                            headers={"Cache-Control": "private, max-age=86400"})
+
     @app.get("/")
     async def index():
         return FileResponse(static_dir / "index.html")

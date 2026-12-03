@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import RobotView from './RobotView.jsx';
 
 const WS = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`;
 const postureNames = ['Laid down', 'Standing', 'Standing up', 'Laying down', 'Stand holding'];
@@ -8,6 +9,20 @@ const modeNames = ['Controller', 'Navigation'];
 const value = (data, key) => data[key]?.value;
 const age = (data, key) => data[key] ? (Date.now() / 1000 - data[key].received_at) : Infinity;
 const number = (v, n = 2) => Number.isFinite(v) ? v.toFixed(n) : '—';
+const degrees = radians => radians * 180 / Math.PI;
+
+function JointPosition({joint}) {
+  const angle = degrees(joint.position);
+  const width = Number.isFinite(angle) ? `${Math.min(Math.abs(angle), 180) / 3.6}%` : '0%';
+  return <div className="joint-position">
+    <span className="joint-name">{joint.name}</span>
+    <div className="joint-track" role="img" aria-label={`${joint.name}: ${number(angle, 1)} degrees`}>
+      <div className="joint-zero" />
+      <div className={`joint-fill ${angle < 0 ? 'negative' : 'positive'}`} style={{width}} />
+    </div>
+    <strong>{number(angle, 1)}°</strong>
+  </div>;
+}
 
 function App() {
   const [authorized, setAuthorized] = useState(false);
@@ -139,25 +154,37 @@ function App() {
   const robotOnline = controllerOnline && connection.robot;
   const input = value(data, 'controller_input');
   const controllerDiagnostic = diagnostics.find(d => d.name === 'go2_locomotion_controller');
+  const measuredRate = controllerOnline ? Number(controllerDiagnostic?.values?.control_rate_hz) : NaN;
+  const rateAvailable = controllerOnline && controllerDiagnostic?.values?.control_rate_hz !== undefined && Number.isFinite(measuredRate) && measuredRate > 0;
+  const targetRate = Number(controllerDiagnostic?.values?.control_target_rate_hz) || 50;
   const inputActive = control && controllerDiagnostic?.values?.manual_input_active === 'True';
   return <main>
     <header><div><span className="eyebrow">GO2 · ROS 2</span><h1>Status monitor</h1></div><div className="connection-badges"><span className={`badge ${connected ? 'ok' : 'bad'}`}>Web {connected ? 'connected' : 'disconnected'}</span><span className={`badge ${controllerOnline ? 'ok' : 'bad'}`}>Controller {controllerOnline ? 'connected' : 'disconnected'}</span><span className={`badge ${robotOnline ? 'ok' : 'bad'}`}>Robot {robotOnline ? 'connected' : 'disconnected'}</span></div></header>
-    <nav className="tabs"><button className={tab === 'Status' ? 'selected' : ''} onClick={() => setTab('Status')}>Status</button><button className={tab === 'Controller' ? 'selected' : ''} onClick={() => setTab('Controller')}>Controller</button></nav>
+    <nav className="tabs"><button className={tab === 'Status' ? 'selected' : ''} onClick={() => setTab('Status')}>Status</button><button className={tab === 'Controller' ? 'selected' : ''} onClick={() => setTab('Controller')}>Controller</button><button className={tab === 'Joints' ? 'selected' : ''} onClick={() => setTab('Joints')}>Joints</button></nav>
     {!controllerOnline && <p className="connection-hint">{connected ? connection.reason || 'Waiting for controller status. Check ROS_DOMAIN_ID on both processes.' : 'Web status stream disconnected.'}</p>}
-    {tab === 'Controller' ? <div className="grid">
-      <section><div className="label">Control path</div><h2>{controllerOnline ? 'Controller online' : 'Controller unavailable'}</h2><p>ROS input: {age(data, 'controller_input') < 1 ? 'receiving' : 'no recent messages'}</p><p>Stand service: {connection.stand_service ? 'ready' : 'unavailable'} · Lay service: {connection.lay_service ? 'ready' : 'unavailable'}</p><p>{connection.reason}</p></section>
-      <section><div className="label">Browser Xbox controller</div><h2>{control ? 'Control lease active' : 'View only'}</h2><button className="secondary" disabled={!controllerOnline} onClick={() => setWantControl(!wantControl)}>{wantControl ? 'Release control' : 'Take control'}</button><p className="small">{gamepad}</p><p>{controlMessage}</p><p>Move the left stick to drive. Press A to switch controller/navigation mode.</p></section>
+    {tab === 'Joints' ? <section className="joint-panel"><div className="label">Joint positions</div><h2>{age(data, 'joints') < 1 ? `${joints.length} motors` : 'Waiting for state'}</h2><p>Angles in degrees. Center is 0°; each half of a bar spans 180°.</p><div className="joint-positions">{joints.map(j => <JointPosition key={j.name} joint={j} />)}</div></section> : tab === 'Controller' ? <div className="controller-columns"><div className="controller-column">
+      <section className="control-rate-card"><div className="label">Hardware control loop</div><div className={`control-rate ${rateAvailable && measuredRate < targetRate * .95 ? 'slow' : ''}`}>{rateAvailable ? measuredRate.toFixed(1) : '—'} <span>Hz</span></div><p>Target: {targetRate} Hz · {rateAvailable ? (measuredRate >= targetRate * .95 ? 'Near target' : 'Below target') : 'Waiting for a fresh measurement'}</p><p>Max step: {controllerOnline ? controllerDiagnostic?.values?.control_max_step_ms || '—' : '—'} ms · Max interval: {controllerOnline ? controllerDiagnostic?.values?.control_max_interval_ms || '—' : '—'} ms</p></section>
       <section><div className="label">ROS input received</div><h2>{age(data, 'controller_input') < 1 ? 'Fresh' : 'Stale'}</h2><div className="metrics"><Metric label="Left X" v={input?.axes?.[0]}/><Metric label="Left Y" v={input?.axes?.[1]}/><Metric label="Right X" v={input?.axes?.[2]}/><Metric label="Right Y" v={input?.axes?.[3]}/></div><p>RB: {input?.buttons?.[5] ? 'held' : 'released'} · A: {input?.buttons?.[0] ? 'pressed' : 'released'}</p></section>
+      </div><div className="controller-column">
+      <section><div className="label">Control path</div><h2>{controllerOnline ? 'Controller online' : 'Controller unavailable'}</h2><p>ROS input: {age(data, 'controller_input') < 1 ? 'receiving' : 'no recent messages'}</p><p>Stand service: {connection.stand_service ? 'ready' : 'unavailable'} · Lay service: {connection.lay_service ? 'ready' : 'unavailable'}</p><p>{connection.reason}</p></section>
       <section><div className="label">Active policy command</div><h2>{age(data, 'active_command') < 1 ? 'Fresh' : 'Stale'}</h2><div className="metrics"><Metric label="Forward" v={active?.[0]} unit="m/s"/><Metric label="Lateral" v={active?.[1]} unit="m/s"/><Metric label="Yaw" v={active?.[2]} unit="rad/s"/></div></section>
-      <section className="hero"><div className="label">Controller diagnostics</div><h2>{controllerOnline ? controllerDiagnostic?.message : 'No fresh diagnostics received'}</h2><p>Input source: {controllerDiagnostic?.values?.input_source || 'unknown'} · Joy received by controller: {controllerDiagnostic?.values?.browser_joy_fresh || 'unknown'} · Manual input active: {controllerDiagnostic?.values?.manual_input_active || 'unknown'}</p><p>Simulation speed: {controllerDiagnostic?.values?.simulation_realtime_factor || '—'}× real time · Control step: {controllerDiagnostic?.values?.control_step_ms || '—'} ms · Physics step: {controllerDiagnostic?.values?.physics_step_ms || '—'} ms</p><p>LowState fresh: {controllerDiagnostic?.values?.low_state_fresh || 'unknown'} · Step overruns: {controllerDiagnostic?.values?.step_overruns || 'unknown'}</p><p>Mode: {age(data, 'mode') < 1 ? modeNames[modeValue] || 'Unknown' : 'No fresh mode'}</p></section>
-    </div> : <div className="grid">
-      <section className="hero"><div className="label">Robot posture</div><div className="big">{age(data, 'posture') < 1 ? postureNames[postureValue] || 'Unknown' : 'No fresh status'}</div><p>Mode: {age(data, 'mode') < 1 ? modeNames[modeValue] || 'Unknown' : 'Unknown'}</p><div className="actions"><button disabled={busy || !robotOnline || !connection.stand_service} onClick={() => posture('stand')}>Stand up</button><button className="secondary" disabled={busy || !robotOnline || !connection.lay_service} onClick={() => posture('lay')}>Lay down</button></div><p className="result">{postureMessage}</p></section>
+      </div><div className="controller-column">
+      <section><div className="label">Browser Xbox controller</div><h2>{control ? 'Control lease active' : 'View only'}</h2><button className="secondary" disabled={!controllerOnline} onClick={() => setWantControl(!wantControl)}>{wantControl ? 'Release control' : 'Take control'}</button><p className="small">{gamepad}</p><p>{controlMessage}</p><p>Move the left stick to drive. Press A to switch controller/navigation mode.</p></section>
+      <section><div className="label">Controller diagnostics</div><h2>{controllerOnline ? controllerDiagnostic?.message : 'No fresh diagnostics received'}</h2><p>Input: {controllerDiagnostic?.values?.input_source || 'unknown'} · Joy fresh: {controllerDiagnostic?.values?.browser_joy_fresh || 'unknown'}</p>{controllerDiagnostic?.values?.simulation_realtime_factor !== undefined && <p>Simulation: {controllerDiagnostic.values.simulation_realtime_factor}× real time · Control: {controllerDiagnostic.values.control_step_ms || '—'} ms · Physics: {controllerDiagnostic.values.physics_step_ms || '—'} ms</p>}<p>LowState: {controllerDiagnostic?.values?.low_state_fresh || 'unknown'} · Age: {controllerDiagnostic?.values?.low_state_age_ms || '—'} ms</p><p>Overruns: {controllerDiagnostic?.values?.step_overruns || 'unknown'} · Mode: {age(data, 'mode') < 1 ? modeNames[modeValue] || 'Unknown' : 'No fresh mode'}</p></section>
+      </div>
+    </div> : <div className="status-layout"><div className="status-top"><div className="status-top-left">
+      <section className="hero posture-card"><div className="label">Robot posture</div><div className="big">{age(data, 'posture') < 1 ? postureNames[postureValue] || 'Unknown' : 'No fresh status'}</div><p>Mode: {age(data, 'mode') < 1 ? modeNames[modeValue] || 'Unknown' : 'Unknown'}</p><div className="actions"><button disabled={busy || !robotOnline || !connection.stand_service} onClick={() => posture('stand')}>Stand up</button><button className="secondary" disabled={busy || !robotOnline || !connection.lay_service} onClick={() => posture('lay')}>Lay down</button></div><p className="result">{postureMessage}</p></section>
       <section><div className="label">Browser Xbox controller</div><h2>{control ? 'Control enabled' : 'View only'}</h2><button className="secondary" disabled={!controllerOnline} onClick={() => setWantControl(!wantControl)}>{wantControl ? 'Release control' : 'Take control'}</button><p className="small">{gamepad}</p><p>{controlMessage}</p><div className="metrics"><Metric label="Left X" v={axes[0]}/><Metric label="Left Y" v={axes[1]}/><Metric label="Right X" v={axes[2]}/></div><p>Move the left stick to drive. Press <strong>A</strong> to switch controller/navigation mode.</p><span className={`badge ${inputActive ? 'ok' : ''}`}>{inputActive ? 'Input active' : 'Input inactive'}</span></section>
-      <section><div className="label">Active policy command</div><h2>{age(data, 'active_command') < 1 ? 'Receiving' : 'Stale'}</h2><div className="metrics"><Metric label="Forward" v={active?.[0]} unit="m/s"/><Metric label="Lateral" v={active?.[1]} unit="m/s"/><Metric label="Yaw" v={active?.[2]} unit="rad/s"/></div></section>
+      </div>
+      <div className="status-top-right">
+      <RobotView joints={joints} imu={imu} odom={age(data, 'odom') < 1 ? odom : null} fresh={age(data, 'joints') < 1 && age(data, 'imu') < 1} />
+      <div className="status-pose-metrics">
+      <section className="control-rate-card"><div className="label">Hardware control loop</div><div className={`control-rate ${rateAvailable && measuredRate < targetRate * .95 ? 'slow' : ''}`}>{rateAvailable ? measuredRate.toFixed(1) : '—'} <span>Hz</span></div><p>Target: {targetRate} Hz · {rateAvailable ? (measuredRate >= targetRate * .95 ? 'Near target' : 'Below target') : 'Waiting for a fresh measurement'}</p></section>
       <section><div className="label">Odometry</div><h2>{age(data, 'odom') < 1 ? 'Receiving' : 'Stale'}</h2><div className="metrics"><Metric label="X" v={odom?.position?.[0]} unit="m"/><Metric label="Y" v={odom?.position?.[1]} unit="m"/><Metric label="Speed X" v={odom?.linear_velocity?.[0]} unit="m/s"/></div></section>
+      </div></div></div><div className="status-bottom">
+      <section><div className="label">Active policy command</div><h2>{age(data, 'active_command') < 1 ? 'Receiving' : 'Stale'}</h2><div className="metrics"><Metric label="Forward" v={active?.[0]} unit="m/s"/><Metric label="Lateral" v={active?.[1]} unit="m/s"/><Metric label="Yaw" v={active?.[2]} unit="rad/s"/></div></section>
       <section><div className="label">IMU</div><h2>{age(data, 'imu') < 1 ? 'Receiving' : 'Stale'}</h2><div className="metrics"><Metric label="Gyro X" v={imu?.angular_velocity?.[0]} unit="rad/s"/><Metric label="Gyro Y" v={imu?.angular_velocity?.[1]} unit="rad/s"/><Metric label="Gyro Z" v={imu?.angular_velocity?.[2]} unit="rad/s"/></div></section>
-      <section className="wide"><div className="label">Joint positions</div><h2>{age(data, 'joints') < 1 ? '12 motors' : 'Waiting for state'}</h2><div className="joints">{joints.map(j => <div key={j.name}><span>{j.name}</span><strong>{number(j.position, 3)} rad</strong></div>)}</div></section>
-      <section className="wide"><div className="label">Diagnostics</div>{diagnostics.length ? diagnostics.map(d => <p key={d.name}><strong>{d.name}</strong> · {d.message}</p>) : <p>No controller diagnostics yet</p>}</section>
+      </div><section className="status-diagnostics"><div className="label">Diagnostics</div>{diagnostics.length ? diagnostics.map(d => <p key={d.name}><strong>{d.name}</strong> · {d.message}</p>) : <p>No controller diagnostics yet</p>}</section>
     </div>}
   </main>;
 }

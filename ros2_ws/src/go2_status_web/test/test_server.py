@@ -101,3 +101,14 @@ def test_cookie_survives_restart_with_same_token_but_not_rotation():
     with TestClient(create_app("different-operator-token", static_dir, runtime), base_url="https://testserver") as client:
         client.cookies.set("go2_session", cookie)
         assert client.get("/api/status").status_code == 401
+
+
+def test_robot_model_assets_require_login_and_are_served_from_description():
+    static_dir = Path(__file__).resolve().parents[1] / "web/dist"
+    app = create_app("0123456789abcdef", static_dir, SimpleNamespace(node=FakeRosNode()))
+    with TestClient(app, base_url="https://testserver") as client:
+        assert client.get("/model/urdf/go2_description.urdf").status_code == 401
+        client.post("/api/login", json={"token": "0123456789abcdef"})
+        assert b'<robot' in client.get("/model/urdf/go2_description.urdf").content
+        assert client.get("/model/dae/hip.dae").status_code == 200
+        assert client.get("/model/dae/unknown.dae").status_code == 404
