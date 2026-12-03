@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 
 import yaml
 
@@ -99,7 +100,7 @@ def _make_runtime_nodes(context, mode: str):
     occupancy_scan_output_topic = LaunchConfiguration("occupancy_scan_output_topic").perform(context)
     temporal_lidar_config = LaunchConfiguration("temporal_lidar_config").perform(context)
     navigation_config = LaunchConfiguration("navigation_config").perform(context)
-    navigation_policy_path = LaunchConfiguration("navigation_policy_path").perform(context)
+    navigation_policy_path = os.environ.get("GO2_NAVIGATION_MODEL_PATH") or LaunchConfiguration("navigation_policy_path").perform(context)
     cbf_enabled = LaunchConfiguration("cbf").perform(context).strip().lower() in ("true", "1", "yes")
     map_obstacles = localization and cbf_enabled and LaunchConfiguration("cbf_map_obstacles").perform(context).strip().lower() in ("true", "1", "yes") if localization else False
     cbf_config = LaunchConfiguration("cbf_config").perform(context)

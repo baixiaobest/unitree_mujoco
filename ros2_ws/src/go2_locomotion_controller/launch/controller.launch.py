@@ -11,8 +11,8 @@ MODEL_RELATIVE_PATH = Path("logs/rsl_rl/ObstacleAvoidance/Locomotion/locomotion_
 
 
 def _default_model_path():
-    if os.environ.get("GO2_MODEL_PATH"):
-        return os.environ["GO2_MODEL_PATH"]
+    if os.environ.get("GO2_LOCOMOTION_MODEL_PATH"):
+        return os.environ["GO2_LOCOMOTION_MODEL_PATH"]
     share = Path(get_package_share_directory("go2_locomotion_controller")).resolve()
     for parent in share.parents:
         model = parent / MODEL_RELATIVE_PATH
@@ -31,7 +31,7 @@ def _nodes(context):
     device = value("device") or ("cpu" if mode == "simulation" else "cuda")
     scene = value("sim_scene_path") or str(Path(get_package_share_directory("go2_locomotion_controller")) / "mujoco_go2/empty_scene.xml")
     parameters = {
-        "run_mode": mode, "model_path": value("model_path") or _default_model_path(),
+        "run_mode": mode, "model_path": os.environ.get("GO2_LOCOMOTION_MODEL_PATH") or value("model_path") or _default_model_path(),
         "policy_mode": value("policy_mode"),
         "device": device, "rate": float(value("rate")), "kp": float(value("kp")),
         "kd": float(value("kd")), "dds_domain_id": int(domain), "dds_interface": interface,

@@ -22,7 +22,7 @@ colcon build --packages-up-to go2_locomotion_controller go2_status_web
 source install/setup.bash
 ```
 
-The launch defaults to the same TorchScript model as `simulate_python/scripts/control_robot_hardware.py`: `logs/rsl_rl/ObstacleAvoidance/Locomotion/locomotion_velocity_estimator_jit.pt` at the IsaacLab repository root. If that file is unavailable, it looks for `~/.local/share/go2_control/models/locomotion_velocity_estimator_jit.pt`. Set `GO2_MODEL_PATH` or pass `model_path:=/absolute/path/to/model.pt` to override the default. The launch file installs the Go2 MuJoCo scene and assets into the package share directory.
+The launch defaults to the same TorchScript model as `simulate_python/scripts/control_robot_hardware.py`: `logs/rsl_rl/ObstacleAvoidance/Locomotion/locomotion_velocity_estimator_jit.pt` at the IsaacLab repository root. If that file is unavailable, it looks for `~/.local/share/go2_control/models/locomotion_velocity_estimator_jit.pt`. Set `GO2_LOCOMOTION_MODEL_PATH` to override the path, or pass `model_path:=/absolute/path/to/model.pt` when the variable is unset. Navigation uses `GO2_NAVIGATION_MODEL_PATH` when set; otherwise it uses `navigation_policy_path` or `navigation.yaml`. The launch file installs the Go2 MuJoCo scene and assets into the package share directory.
 
 ```bash
 ros2 launch go2_locomotion_controller controller.launch.py \
