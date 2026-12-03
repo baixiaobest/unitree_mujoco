@@ -36,6 +36,8 @@ ros2 launch go2_locomotion_controller controller.launch.py \
 
 The default hardware DDS domain is `0`; the simulation DDS domain is `1`. `ROS_DOMAIN_ID` controls ROS discovery separately. Set `input_source:=browser` (default) for web gamepad control. `input_source:=local` uses the existing pygame controller, and is required for `policy_mode:=position_control`.
 
+On hardware, set `cpu_affinity:=CPU_LIST` if the Jetson needs CPU pinning (for example, `cpu_affinity:=2-5`; choose CPUs available on that machine). This applies to the controller and existing DDS threads, as in the original script. Check `/diagnostics` for `control_rate_hz` (target 50), `control_max_step_ms`, `control_max_interval_ms`, and cumulative `step_overruns`. A high max step points to work inside the loop; a high interval with a short step points to scheduling delays. These hardware timing values update once per second.
+
 In simulation mode, MuJoCo physics advances at its configured 5 ms timestep, simulated DDS state publishes at 100 Hz, and the policy runs at `rate` (50 Hz by default). The loop targets real time. The Controller tab shows the measured simulation speed; a laptop can still run slower if physics, rendering, DDS, and policy inference exceed the available CPU time.
 
 Headless posture commands:

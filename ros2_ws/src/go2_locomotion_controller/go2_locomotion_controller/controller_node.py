@@ -58,12 +58,13 @@ class ControllerNode(Node):
             raise ValueError(f"TorchScript model not found: {self.config['model_path']}")
         if self.config["rate"] <= 0:
             raise ValueError("rate must be positive")
+        self._affinity_cpus = None
         if self.config["cpu_affinity"]:
             cpus = set()
             for part in str(self.config["cpu_affinity"]).split(","):
                 bounds = [int(x) for x in part.split("-")]
                 cpus.update(range(bounds[0], bounds[-1] + 1))
-            os.sched_setaffinity(0, cpus)
+            self._affinity_cpus = cpus
 
         self.gamepad = BrowserGamepadSource()
         self._requests: queue.Queue[PostureRequest] = queue.Queue(maxsize=1)
@@ -71,6 +72,10 @@ class ControllerNode(Node):
         self._fault: str | None = None
         self._state = "starting"
         self._step_overruns = 0
+        self._low_state_gap_start = None
+        self._control_rate_hz = 0.0
+        self._control_max_step_ms = 0.0
+        self._control_max_interval_ms = 0.0
         self._env = None
         self._sim = None
         self._group = ReentrantCallbackGroup()
@@ -120,6 +125,12 @@ class ControllerNode(Node):
             return False
         last = self._env.robot_comm.last_low_state_monotonic
         return last is not None and time.monotonic() - last <= 0.2
+
+    def _low_state_age(self) -> float | None:
+        if self._env is None:
+            return None
+        last = self._env.robot_comm.last_low_state_monotonic
+        return None if last is None else max(0.0, time.monotonic() - last)
 
     def _process_request(self) -> None:
         try:
@@ -171,6 +182,15 @@ class ControllerNode(Node):
                 policy_mode=cfg["policy_mode"], runtime_mode=cfg["run_mode"],
                 browser_gamepad_source=self.gamepad if cfg["input_source"] == "browser" else None,
             )
+            if self._affinity_cpus:
+                # Match the original script's taskset --all-tasks after SDK/DDS
+                # threads have been created. Linux affinity is per thread.
+                for task in Path("/proc/self/task").iterdir():
+                    try:
+                        os.sched_setaffinity(int(task.name), self._affinity_cpus)
+                    except ProcessLookupError:
+                        pass  # A short-lived thread exited during enumeration.
+                self.get_logger().info(f"CPU affinity applied to all current threads: {sorted(self._affinity_cpus)}")
             if cfg["run_mode"] == "simulation":
                 from env.hardware_simulation_environment import HardwareSimulationEnvironment
 
@@ -248,14 +268,46 @@ class ControllerNode(Node):
                 self._env.initialize_control_session()
                 self._state = "running"
                 period = 1.0 / cfg["rate"]
+                window_start = time.perf_counter()
+                window_steps = 0
+                window_max_step = window_max_interval = 0.0
+                previous_start = None
                 while not self._stop.is_set():
                     start = time.perf_counter()
+                    if previous_start is not None:
+                        window_max_interval = max(window_max_interval, start - previous_start)
+                    previous_start = start
                     self._process_request()
-                    if not self._state_fresh():
-                        raise RuntimeError("LowState stale for more than 0.2 seconds")
-                    self._env.step()
+                    age = self._low_state_age()
+                    if age is None or age > 0.2:
+                        if self._low_state_gap_start is None:
+                            self._low_state_gap_start = time.monotonic()
+                            self.get_logger().warn(f"LowState delayed ({age if age is not None else float('nan'):.3f} s); holding last command")
+                        if time.monotonic() - self._low_state_gap_start > 1.0:
+                            raise RuntimeError(f"LowState unavailable for more than 1 second (latest age: {age})")
+                        previous = self._env.robot_comm.previous_position_commands
+                        if previous is not None and self._env.robot_initialized:
+                            if not self._env.robot_comm.send_position_commands(
+                                previous, self._env.num_joints, kp=cfg["kp"], kd=cfg["kd"]
+                            ):
+                                raise RuntimeError("failed to hold last position command")
+                    else:
+                        if self._low_state_gap_start is not None:
+                            self.get_logger().info(f"LowState recovered (age {age:.3f} s)")
+                            self._low_state_gap_start = None
+                        self._env.step()
                     elapsed = time.perf_counter() - start
                     self._step_overruns += elapsed > period
+                    window_steps += 1
+                    window_max_step = max(window_max_step, elapsed)
+                    if start - window_start >= 1.0:
+                        duration = start - window_start
+                        self._control_rate_hz = window_steps / duration
+                        self._control_max_step_ms = window_max_step * 1000.0
+                        self._control_max_interval_ms = window_max_interval * 1000.0
+                        window_start = start
+                        window_steps = 0
+                        window_max_step = window_max_interval = 0.0
                     self._stop.wait(max(0.0, period - elapsed))
         except Exception as exc:
             self._fault = str(exc)
@@ -307,12 +359,19 @@ class ControllerNode(Node):
         diagnostic.name = "go2_locomotion_controller"
         diagnostic.hardware_id = "go2"
         diagnostic.level = DiagnosticStatus.ERROR if self._fault else (
-            DiagnosticStatus.OK if self._state == "running" else DiagnosticStatus.WARN
+            DiagnosticStatus.OK if self._state == "running" and self._low_state_gap_start is None
+            else DiagnosticStatus.WARN
         )
         diagnostic.message = self._fault or self._state
         _, _, joy_fresh = self.gamepad.snapshot()
+        age = self._low_state_age()
         diagnostic.values = [KeyValue(key="low_state_fresh", value=str(self._state_fresh())),
+                             KeyValue(key="low_state_age_ms", value="unknown" if age is None else f"{age * 1000.0:.1f}"),
                              KeyValue(key="step_overruns", value=str(self._step_overruns)),
+                             KeyValue(key="control_rate_hz", value=f"{self._control_rate_hz:.1f}"),
+                             KeyValue(key="control_target_rate_hz", value=f"{self.config['rate']:.1f}"),
+                             KeyValue(key="control_max_step_ms", value=f"{self._control_max_step_ms:.1f}"),
+                             KeyValue(key="control_max_interval_ms", value=f"{self._control_max_interval_ms:.1f}"),
                              KeyValue(key="input_source", value=str(self.config["input_source"])),
                              KeyValue(key="browser_joy_fresh", value=str(joy_fresh)),
                              KeyValue(key="manual_input_active", value=str(joy_fresh))]
