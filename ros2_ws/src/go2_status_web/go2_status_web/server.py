@@ -167,8 +167,8 @@ def main():
     operator_token = os.environ.get("GO2_MONITOR_TOKEN", "")
     cert = os.environ.get("GO2_MONITOR_TLS_CERT", "")
     key = os.environ.get("GO2_MONITOR_TLS_KEY", "")
-    if len(operator_token) < 16:
-        raise SystemExit("GO2_MONITOR_TOKEN must contain at least 16 characters")
+    if len(operator_token) < 8:
+        raise SystemExit("GO2_MONITOR_TOKEN must contain at least 8 characters")
     if not Path(cert).is_file() or not Path(key).is_file():
         raise SystemExit("GO2_MONITOR_TLS_CERT and GO2_MONITOR_TLS_KEY must name existing files")
     static_dir = Path(get_package_share_directory("go2_status_web")) / "web"
