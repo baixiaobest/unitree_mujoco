@@ -135,7 +135,7 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
                     control_owner = None
             try:
                 await ws.close()
-            except RuntimeError:
+            except (WebSocketDisconnect, RuntimeError, OSError):
                 pass
 
     app.mount("/assets", StaticFiles(directory=static_dir / "assets"), name="assets")
