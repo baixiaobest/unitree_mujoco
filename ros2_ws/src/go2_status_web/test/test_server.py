@@ -112,3 +112,15 @@ def test_robot_model_assets_require_login_and_are_served_from_description():
         assert b'<robot' in client.get("/model/urdf/go2_description.urdf").content
         assert client.get("/model/dae/hip.dae").status_code == 200
         assert client.get("/model/dae/unknown.dae").status_code == 404
+
+
+def test_inference_test_endpoint_requires_auth_and_origin():
+    node = FakeRosNode()
+    app = create_app("0123456789abcdef", Path(__file__).resolve().parents[1] / "web/dist", SimpleNamespace(node=node))
+    with TestClient(app, base_url="https://testserver") as client:
+        assert client.post("/api/posture/test_enable").status_code == 401
+        client.post("/api/login", json={"token": "0123456789abcdef"})
+        assert client.post("/api/posture/test_enable").status_code == 403
+        for name in ("test_enable", "test_disable"):
+            result = client.post(f"/api/posture/{name}", headers={"Origin": "https://testserver"})
+            assert result.json() == {"success": True, "message": name}

@@ -54,6 +54,8 @@ class GO2HardwareEnvironment(Go2Environment):
         self.policy_mode = policy_mode
         self.runtime_mode = runtime_mode
         self.debug_print = debug_print
+        self.inference_test = False
+        self.inference_ms = 0.0
         self.rollover_latched = False
         self.robot_initialized = False
         self._rate_window_start_time = time()
@@ -178,6 +180,8 @@ class GO2HardwareEnvironment(Go2Environment):
         stand_up_hold_time: float | None = None,
     ):
         """Execute a posture command through the shared hardware-environment path."""
+        if getattr(self, "inference_test", False):
+            return False
         if require_stationary and not self._is_stationary_for_remote_command():
             return False
 
@@ -601,19 +605,22 @@ class GO2HardwareEnvironment(Go2Environment):
         return self.rollover_latched
 
     def step(self):
-        if self.enforce_rollover_failsafe():
+        testing = getattr(self, "inference_test", False)
+        if not testing and self.enforce_rollover_failsafe():
             return False
         self._maybe_publish_robot_posture_state()
-        self._process_pending_remote_command()
-        if not self.robot_initialized:
+        if not testing:
+            self._process_pending_remote_command()
+        if not self.robot_initialized and not testing:
             return False
 
         self.elapsed_time = time() - self.init_time
         self.steps += 1
 
         # Update commands
-        self._command_manager.update()
-        self._publish_controller_command_debug()
+        if not testing:
+            self._command_manager.update()
+            self._publish_controller_command_debug()
         
         # Get observation and run policy
         with self.robot_comm.low_state_lock:
@@ -624,6 +631,7 @@ class GO2HardwareEnvironment(Go2Environment):
         estimated_base_lin_vel = None
         estimated_base_ang_vel = None
         
+        inference_start = perf_counter()
         with torch.no_grad():
             estimated_base_lin_vel, estimated_base_ang_vel = self._estimate_base_velocities(obs_batched)
             policy_action = self.policy(obs_batched).squeeze(0)
@@ -631,6 +639,13 @@ class GO2HardwareEnvironment(Go2Environment):
         # Convert policy output to robot commands
         self.desired_positions = self.joint_map.policy_to_unitree(policy_action, self.joint_scale, self.joints_offset)
         
+        if testing:
+            if str(self.device).startswith("cuda"):
+                torch.cuda.synchronize(self.device)
+            self.inference_ms = (perf_counter() - inference_start) * 1000.0
+            self._last_policy_output = policy_action.detach()
+            return True
+
         # Send commands to the robot
         if not self._robot_comm.send_position_commands(self.desired_positions, self.num_joints, kp=self.Kp, kd=self.Kd):
             raise RuntimeError("failed to publish Unitree position command")

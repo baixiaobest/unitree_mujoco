@@ -38,6 +38,8 @@ def pose_2d_command(env: Environment, robot_comm: RobotCommunication, command_na
     """Get 2D pose command (usually from external command source)"""
     if env.command_manager is None:
         raise ValueError("Command manager is not initialized.")
+    if getattr(env, "inference_test", False):
+        return torch.zeros(4, device=env.device)
     return env.command_manager.get_command(command_name)
 
 
@@ -45,6 +47,8 @@ def velocity_command(env: Environment, robot_comm: RobotCommunication, command_n
     """Get a base-frame velocity command from the command manager."""
     if env.command_manager is None:
         raise ValueError("Command manager is not initialized.")
+    if getattr(env, "inference_test", False):
+        return torch.zeros(3, device=env.device)
     return env.command_manager.get_command(command_name)
 
 def pose_2d_zero_command(env: Environment, robot_comm: RobotCommunication):

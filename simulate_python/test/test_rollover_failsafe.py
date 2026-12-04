@@ -97,3 +97,42 @@ def test_posture_allowed_while_latched_then_damping_resumes(env, command):
     assert env.rollover_latched
     assert env.step() is False
     assert env._robot_comm.send_position_commands.call_args.kwargs == {'kp': 0., 'kd': 1.}
+
+
+def test_inference_testing_blocks_direct_posture_commands(env):
+    env.inference_test = True
+    for name in ('stand_up', 'lay_down'):
+        assert env.execute_posture_command(name) is False
+    env._robot_comm.send_position_commands.assert_not_called()
+
+
+def test_motor_output_inhibit_prevents_dds_publication():
+    from robot_comm.robot_communication import RobotCommunication
+    comm = RobotCommunication.__new__(RobotCommunication)
+    comm.motor_output_disabled = True
+    comm.low_cmd_publisher = Mock()
+    assert comm.send_position_commands([0.] * 12, 12)
+    comm.low_cmd_publisher.Write.assert_not_called()
+
+
+def test_inference_test_runs_policy_without_motor_output(env):
+    env.inference_test = True
+    env.robot_initialized = False
+    env.init_time = 0
+    env.steps = 0
+    env._command_manager = Mock()
+    env._get_policy_observation = Mock(return_value=torch.zeros(48))
+    env._robot_comm.low_state_tick = 1
+    env._robot_comm.get_base_state.return_value['gyroscope'] = torch.zeros(3)
+    env._estimate_base_velocities = Mock(return_value=(torch.zeros(3), None))
+    env.policy = Mock(return_value=torch.zeros(1, 12))
+    env.joint_map = Mock()
+    env.joint_scale = 1
+    env.joints_offset = torch.zeros(12)
+    env._process_pending_remote_command = Mock()
+    assert env.step()
+    env.policy.assert_called_once()
+    env._command_manager.update.assert_not_called()
+    env._process_pending_remote_command.assert_not_called()
+    env._robot_comm.send_position_commands.assert_not_called()
+    assert env.inference_ms >= 0

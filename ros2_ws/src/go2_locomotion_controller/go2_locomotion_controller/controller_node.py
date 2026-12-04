@@ -76,12 +76,15 @@ class ControllerNode(Node):
         self._control_rate_hz = 0.0
         self._control_max_step_ms = 0.0
         self._control_max_interval_ms = 0.0
+        self._inference_test = False
         self._env = None
         self._sim = None
         self._group = ReentrantCallbackGroup()
         self.create_subscription(Joy, "/go2/teleop/joy", self._on_joy, 10)
         self.create_service(Trigger, "/go2/stand_up", self._stand_up, callback_group=self._group)
         self.create_service(Trigger, "/go2/lay_down", self._lay_down, callback_group=self._group)
+        self.create_service(Trigger, "/go2/inference_test_enable", lambda req, res: self._request_posture("test_enable", res), callback_group=self._group)
+        self.create_service(Trigger, "/go2/inference_test_disable", lambda req, res: self._request_posture("test_disable", res), callback_group=self._group)
         self._posture_pub = self.create_publisher(UInt8, "/go2/posture", 10)
         self._mode_pub = self.create_publisher(UInt8, "/go2/locomotion_mode", 10)
         self._command_pub = self.create_publisher(TwistStamped, "/go2/active_cmd_vel", 10)
@@ -101,6 +104,9 @@ class ControllerNode(Node):
         return self._request_posture("lay_down", response)
 
     def _request_posture(self, name, response):
+        if name.startswith("test_") and self.config["run_mode"] != "hardware":
+            response.success, response.message = False, "Inference test currently requires hardware mode"
+            return response
         if self._fault or self._stop.is_set():
             response.success, response.message = False, self._fault or "controller stopping"
             return response
@@ -141,6 +147,21 @@ class ControllerNode(Node):
             request.done.set()
             return
         try:
+            if request.name in ("test_enable", "test_disable"):
+                enable = request.name == "test_enable"
+                if enable and (self.config["run_mode"] != "hardware" or not self._state_fresh()
+                               or self._env.rollover_latched or not self._env.is_laid_down or self._env.is_standing):
+                    raise RuntimeError("Inference test requires fresh, laid-down hardware state without rollover")
+                self._inference_test = enable
+                self._env.inference_test = enable
+                self._env.robot_comm.motor_output_disabled = enable
+                self._env.robot_initialized = False
+                self._env._pending_remote_command = None
+                request.success = True
+                request.message = "Inference test enabled; motor output disabled" if enable else "Inference test disabled; laid-down idle"
+                return
+            if self._inference_test:
+                raise RuntimeError("Posture commands are blocked during inference testing")
             if not self._state_fresh():
                 raise RuntimeError("LowState is stale")
             self._state = request.name
@@ -279,7 +300,12 @@ class ControllerNode(Node):
                     previous_start = start
                     self._process_request()
                     age = self._low_state_age()
-                    if self._env.enforce_rollover_failsafe():
+                    if self._inference_test:
+                        self._state = "inference_test"
+                        if age is None or age > 0.2 or not self._env.is_laid_down or self._env.is_standing:
+                            raise RuntimeError("Inference test stopped: laid-down state or fresh telemetry lost")
+                        self._env.step()
+                    elif self._env.enforce_rollover_failsafe():
                         self._state = "damping"
                     elif age is None or age > 0.2:
                         if self._low_state_gap_start is None:
@@ -361,13 +387,15 @@ class ControllerNode(Node):
         diagnostic.name = "go2_locomotion_controller"
         diagnostic.hardware_id = "go2"
         diagnostic.level = DiagnosticStatus.ERROR if self._fault else (
-            DiagnosticStatus.OK if self._state == "running" and self._low_state_gap_start is None
+            DiagnosticStatus.OK if self._state in ("running", "inference_test") and self._low_state_gap_start is None
             else DiagnosticStatus.WARN
         )
         diagnostic.message = self._fault or self._state
         _, _, joy_fresh = self.gamepad.snapshot()
         age = self._low_state_age()
-        diagnostic.values = [KeyValue(key="low_state_fresh", value=str(self._state_fresh())),
+        diagnostic.values = [KeyValue(key="inference_test", value=str(self._inference_test)),
+                             KeyValue(key="inference_ms", value=f"{getattr(self._env, 'inference_ms', 0.0):.2f}"),
+                             KeyValue(key="low_state_fresh", value=str(self._state_fresh())),
                              KeyValue(key="low_state_age_ms", value="unknown" if age is None else f"{age * 1000.0:.1f}"),
                              KeyValue(key="step_overruns", value=str(self._step_overruns)),
                              KeyValue(key="control_rate_hz", value=f"{self._control_rate_hz:.1f}"),

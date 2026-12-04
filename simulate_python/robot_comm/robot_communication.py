@@ -193,6 +193,8 @@ class RobotCommunication:
         Returns:
             True if command was sent successfully, False otherwise
         """
+        if getattr(self, "motor_output_disabled", False):
+            return True
         try:
             # Create a LowCmd message
             cmd = LowCmd_default()

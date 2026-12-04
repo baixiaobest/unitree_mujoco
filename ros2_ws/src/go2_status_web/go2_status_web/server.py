@@ -73,7 +73,7 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
         require_auth(request)
         if not check_origin(request.headers):
             raise HTTPException(status_code=403, detail="invalid origin")
-        if name not in ("stand", "lay"):
+        if name not in ("stand", "lay", "test_enable", "test_disable"):
             raise HTTPException(status_code=404, detail="unknown posture command")
         return await runtime.node.posture(name)
 

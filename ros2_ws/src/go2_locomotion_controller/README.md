@@ -105,3 +105,16 @@ The monitor tab can stay visible while the MuJoCo viewer has keyboard focus. Hid
 The header reports Web, Controller, and Robot connections separately. If Controller is disconnected, check both terminals use the same `ROS_DOMAIN_ID` and workspace, then run `ros2 topic echo /diagnostics` in the web server terminal. If Robot is disconnected while Controller is connected, check the Controller tab for `low_state_fresh` and the controller fault message. In simulation mode, Robot refers to the simulated DDS LowState.
 
 The original PyQt monitor remains in `simulate_python/scripts/status_monitor.py` for comparison during migration. It uses DDS directly; the website uses ROS topics and services.
+
+
+### Inference test (hardware)
+
+In the monitor's **Controller** tab, select **Enable inference test** while the robot is resting laid down. The controller rejects entry while standing, transitioning, with stale state, or after a rollover. During testing, posture commands are rejected and all motor output is inhibited, including requests through ROS or the shared environment. Driving input is ignored. The loop runs observations, model inference and action conversion; CUDA completion is included in the displayed inference time. Compare the loop rate, inference time, max step and max interval in this tab.
+
+**Disable inference test** returns to laid-down idle without starting locomotion. Loss of fresh state stops testing with a controller fault and keeps motor output inhibited until restart. This mode does not measure motor publication time. Simulation mode currently rejects this diagnostic mode.
+
+The same controller checks apply to ROS service calls:
+```bash
+ros2 service call /go2/inference_test_enable std_srvs/srv/Trigger '{}'
+ros2 service call /go2/inference_test_disable std_srvs/srv/Trigger '{}'
+```
