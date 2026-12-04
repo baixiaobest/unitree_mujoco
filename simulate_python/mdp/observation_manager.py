@@ -166,7 +166,9 @@ class ObservationManager:
 
         layout_terms = self.observation_cfg.get_layout_terms(layout_name)
         history_parts = []
+        profile = getattr(self.env, "control_profiler", None)
         for obs_name in layout_terms:
+            started = perf_counter() if profile else 0.0
             obs_item = self.observations_by_name[obs_name]
             current_value = self.obs_map[obs_name]
             if obs_item.use_history:
@@ -174,7 +176,13 @@ class ObservationManager:
             else:
                 history_tensor = current_value.unsqueeze(0).repeat(effective_history_length, 1)
             history_parts.append(history_tensor)
-        return torch.cat(history_parts, dim=-1)
+            if profile:
+                profile.record("obs_history_assemble/" + obs_name, perf_counter() - started)
+        started = perf_counter() if profile else 0.0
+        result = torch.cat(history_parts, dim=-1)
+        if profile:
+            profile.record("obs_history_concat", perf_counter() - started)
+        return result
     
     def get_observation(self, layout_name: str | None = None, use_history: bool = False, history_length: int | None = None, extra_terms=None):
         """Construct observation by calling functions from observation config
@@ -187,9 +195,11 @@ class ObservationManager:
         unknown = required - self.observations_by_name.keys()
         if unknown:
             raise ValueError(f"Unknown observation terms: {sorted(unknown)}")
-        self.update_observations(required)
-
         profile = getattr(self.env, "control_profiler", None)
+        started = perf_counter() if profile else 0.0
+        self.update_observations(required)
+        if profile:
+            profile.record("obs_update_total", perf_counter() - started)
         started = perf_counter() if profile else 0.0
         result = (self._build_history_layout_observation(layout_name, history_length) if use_history
                   else self._build_layout_observation(layout_name))

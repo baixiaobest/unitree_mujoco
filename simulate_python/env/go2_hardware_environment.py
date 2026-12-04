@@ -690,6 +690,7 @@ class GO2HardwareEnvironment(Go2Environment):
         if profile:
             now = perf_counter()
             profile.record("output_transfer", now - stage_start)
+            profile.record("inference_roundtrip", now - inference_start)
             stage_start = now
 
         # Convert policy output to robot commands

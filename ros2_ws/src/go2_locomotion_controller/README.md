@@ -133,4 +133,6 @@ Set `GO2_CONTROL_PROFILE=1` before launching hardware control to log five-second
 
 In ROS hardware mode, learned-motion telemetry is published by a worker thread. It keeps the latest pending sample if DDS publication falls behind; `motion_telemetry` measures the handoff rather than DDS publication time. Simulation and the standalone control script retain synchronous publication.
 
+Observation profiling includes total term updates, individual history assembly and final concatenation. `inference_roundtrip` measures model dispatch through the CPU output transfer; it includes any GPU completion wait at that transfer, without adding a synchronization. It excludes observation upload.
+
 CPU control data is separate from the model device: ROS and the legacy hardware launcher receive sensor tensors on CPU; commands, observations, history, safety and joint mapping run on CPU. `device:=cuda` selects GPU model execution only. Each step uploads the assembled observation and copies packed action/velocity outputs back to CPU. Profiling reports this completion/transfer cost as `output_transfer`; observation timing includes the input transfer. The existing history layout and initialization remain unchanged in this first optimization.
