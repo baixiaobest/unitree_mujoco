@@ -55,3 +55,24 @@ def test_test_mode_blocks_posture_and_exits_to_idle():
     assert not c._env.inference_test
     assert not c._env.robot_comm.motor_output_disabled
     assert not c._env.robot_initialized
+
+
+def test_moving_laydown_requires_explicit_override():
+    c = controller(is_standing=True, is_laid_down=False)
+    c._env._is_stationary_for_remote_command = Mock(return_value=False)
+    result = process(c, 'lay_down')
+    assert not result.success
+    assert result.message.startswith('MOVING_CONFIRMATION_REQUIRED:')
+    c._env.execute_posture_command.assert_not_called()
+    assert process(c, 'lay_down_override').success
+    c._env.execute_posture_command.assert_called_once_with('lay_down', require_stationary=False)
+
+
+def test_override_retains_inference_and_stale_state_guards():
+    c = controller()
+    c._inference_test = True
+    assert not process(c, 'lay_down_override').success
+    c._inference_test = False
+    c._state_fresh = lambda: False
+    assert not process(c, 'lay_down_override').success
+    c._env.execute_posture_command.assert_not_called()

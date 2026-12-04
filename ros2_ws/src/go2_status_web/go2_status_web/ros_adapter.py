@@ -35,6 +35,7 @@ class MonitorRosAdapter(Node):
         self._test_enable = self.create_client(Trigger, "/go2/inference_test_enable")
         self._test_disable = self.create_client(Trigger, "/go2/inference_test_disable")
         self._stand = self.create_client(Trigger, "/go2/stand_up")
+        self._lay_override = self.create_client(Trigger, "/go2/lay_down_override")
         self._lay = self.create_client(Trigger, "/go2/lay_down")
         for msg_type, topic, key, converter in (
             (UInt8, "/go2/posture", "posture", lambda m: int(m.data)),
@@ -160,7 +161,7 @@ class MonitorRosAdapter(Node):
         self.send_gamepad([0.0] * 4, [False] * 16)
 
     async def posture(self, name: str):
-        client = {"stand": self._stand, "lay": self._lay, "test_enable": self._test_enable, "test_disable": self._test_disable}[name]
+        client = {"stand": self._stand, "lay": self._lay, "lay_override": self._lay_override, "test_enable": self._test_enable, "test_disable": self._test_disable}[name]
         if not client.service_is_ready():
             return {"success": False, "message": "controller service unavailable"}
         future = client.call_async(Trigger.Request())

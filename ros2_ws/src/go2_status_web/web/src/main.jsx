@@ -205,6 +205,16 @@ function App() {
     try {
       const response = await fetch(`/api/posture/${name}`, {method: 'POST'});
       const result = await response.json();
+      if (name === 'lay' && !result.success && result.message?.startsWith('MOVING_CONFIRMATION_REQUIRED:')) {
+        if (window.confirm('The robot is moving. Start the lay-down sequence anyway? This may cause a fall.')) {
+          const overrideResponse = await fetch('/api/posture/lay_override', {method: 'POST'});
+          const override = await overrideResponse.json();
+          setPostureMessage(override.success ? 'Lay down completed' : `Lay down failed: ${override.message || overrideResponse.status}`);
+        } else {
+          setPostureMessage('Lay down cancelled');
+        }
+        return;
+      }
       setPostureMessage(result.success ? `${name} completed` : `${name} failed: ${result.message || response.status}`);
     } catch (error) { setPostureMessage(`Posture request failed: ${error}`); }
     finally { setBusy(false); }

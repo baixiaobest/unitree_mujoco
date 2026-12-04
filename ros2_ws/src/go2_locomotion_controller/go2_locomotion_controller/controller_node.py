@@ -85,6 +85,7 @@ class ControllerNode(Node):
         self.create_service(Trigger, "/go2/lay_down", self._lay_down, callback_group=self._group)
         self.create_service(Trigger, "/go2/inference_test_enable", lambda req, res: self._request_posture("test_enable", res), callback_group=self._group)
         self.create_service(Trigger, "/go2/inference_test_disable", lambda req, res: self._request_posture("test_disable", res), callback_group=self._group)
+        self.create_service(Trigger, "/go2/lay_down_override", lambda req, res: self._request_posture("lay_down_override", res), callback_group=self._group)
         self._posture_pub = self.create_publisher(UInt8, "/go2/posture", 10)
         self._mode_pub = self.create_publisher(UInt8, "/go2/locomotion_mode", 10)
         self._command_pub = self.create_publisher(TwistStamped, "/go2/active_cmd_vel", 10)
@@ -164,8 +165,13 @@ class ControllerNode(Node):
                 raise RuntimeError("Posture commands are blocked during inference testing")
             if not self._state_fresh():
                 raise RuntimeError("LowState is stale")
-            self._state = request.name
-            request.success = bool(self._env.execute_posture_command(request.name, require_stationary=True))
+            override = request.name == "lay_down_override"
+            command = "lay_down" if override else request.name
+            if command == "lay_down" and not override and not self._env._is_stationary_for_remote_command():
+                request.message = "MOVING_CONFIRMATION_REQUIRED: Robot is moving. Confirm lay-down override to proceed."
+                return
+            self._state = command
+            request.success = bool(self._env.execute_posture_command(command, require_stationary=not override))
             request.message = "completed" if request.success else "stationary check or motion failed"
         except Exception as exc:
             request.message = str(exc)
