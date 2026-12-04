@@ -120,3 +120,5 @@ ros2 service call /go2/inference_test_disable std_srvs/srv/Trigger '{}'
 ```
 
 Monitor telemetry processing defaults to 20 Hz per topic. Set `GO2_MONITOR_TELEMETRY_HZ=10` before starting the web server to use 10 Hz (allowed range: 1–60). The monitor keeps the latest received sample; ROS topic publishers keep their original rates. Browser snapshots remain at 10 Hz.
+
+The IMU bridge publishes `/go2/monitor/imu` at up to 20 Hz for the web monitor, alongside the full-rate `/imu/data_raw`. Configure the bridge through `monitor_imu_rate:=20` and `monitor_imu_topic:=/go2/monitor/imu` in the controller launch. Set `GO2_MONITOR_IMU_TOPIC` on the web server to match a custom topic. An empty bridge topic disables the monitor stream; the monitor will show IMU as stale if the bridge is not running.

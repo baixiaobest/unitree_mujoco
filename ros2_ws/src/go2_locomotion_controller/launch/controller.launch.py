@@ -46,7 +46,9 @@ def _nodes(context):
         Node(package="go2_dds_ros2_bridge", executable="imu_bridge", name="go2_imu_bridge",
              output="screen", arguments=["--run-mode", mode, "--dds-domain-id", domain,
                                           "--dds-interface", interface, "--ros-topic", "/imu/data_raw",
-                                          "--joint-states-topic", "/joint_states"]),
+                                          "--joint-states-topic", "/joint_states",
+                                          "--monitor-imu-topic", value("monitor_imu_topic"),
+                                          "--monitor-imu-rate", value("monitor_imu_rate")]),
     ]
 
 
@@ -57,7 +59,7 @@ def generate_launch_description():
         "dds_domain_id": "", "dds_interface": "", "logging": "false",
         "log_dir": str(Path.home() / ".local/share/go2_control/logs"),
         "cpu_affinity": "", "sim_scene_path": "",
-        "input_source": "browser",
+        "input_source": "browser", "monitor_imu_topic": "/go2/monitor/imu", "monitor_imu_rate": "20",
     }
     return LaunchDescription([DeclareLaunchArgument(name, default_value=default)
                               for name, default in args.items()] + [OpaqueFunction(function=_nodes)])

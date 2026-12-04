@@ -40,7 +40,7 @@ class MonitorRosAdapter(Node):
             (UInt8, "/go2/posture", "posture", lambda m: int(m.data)),
             (UInt8, "/go2/locomotion_mode", "mode", lambda m: int(m.data)),
             (JointState, "/joint_states", "joints", self._joint_state),
-            (Imu, "/imu/data_raw", "imu", self._imu),
+            (Imu, os.environ.get("GO2_MONITOR_IMU_TOPIC", "/go2/monitor/imu"), "imu", self._imu),
             (Odometry, "/odom", "odom", self._odom),
             (TwistStamped, "/go2/active_cmd_vel", "active_command", self._twist),
             (Joy, "/go2/teleop/joy", "controller_input", self._joy),

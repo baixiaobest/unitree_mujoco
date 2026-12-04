@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
 
@@ -64,6 +65,8 @@ class BridgeConfig:
     gyroscope_bias: tuple[float, float, float] | None
     gyroscope_scale: tuple[float, float, float] | None
     joint_states_topic: str = ""
+    monitor_imu_topic: str = "/go2/monitor/imu"
+    monitor_imu_rate: float = 20.0
 
 
 def _import_yaml_module():
@@ -220,6 +223,8 @@ def parse_args() -> BridgeConfig:
         default="",
         help="Publish the 12 Go2 motor joints on this ROS2 topic when set.",
     )
+    parser.add_argument("--monitor-imu-topic", default="/go2/monitor/imu", help="Downsampled calibrated IMU topic; empty disables it.")
+    parser.add_argument("--monitor-imu-rate", type=float, default=20.0, help="Monitor IMU maximum rate in Hz.")
     parser.add_argument('--raw-ros-topic', default='',
                         help='Optional second ROS2 topic carrying the uncalibrated IMU sample.')
     parser.add_argument(
@@ -241,6 +246,10 @@ def parse_args() -> BridgeConfig:
     calibration = load_imu_calibration(args.config_file)
     if args.raw_ros_topic and args.raw_ros_topic == args.ros_topic:
         raise SystemExit('Raw and calibrated IMU topics must be distinct')
+    if not math.isfinite(args.monitor_imu_rate) or args.monitor_imu_rate <= 0:
+        raise SystemExit("Monitor IMU rate must be finite and positive")
+    if args.monitor_imu_topic and args.monitor_imu_topic in (args.ros_topic, args.raw_ros_topic):
+        raise SystemExit("Monitor IMU topic must differ from other IMU topics")
     if calibration is not None and args.frame_id != 'body':
         raise SystemExit('Go2 body IMU calibration requires --frame-id body')
 
@@ -264,6 +273,8 @@ def parse_args() -> BridgeConfig:
         gyroscope_bias=calibration[2] if calibration else None,
         gyroscope_scale=calibration[3] if calibration else None,
         joint_states_topic=args.joint_states_topic,
+        monitor_imu_topic=args.monitor_imu_topic,
+        monitor_imu_rate=args.monitor_imu_rate,
     )
 
 
@@ -314,6 +325,10 @@ class DdsImuBridge(Node):
         super().__init__("go2_imu_bridge")
         self._config = config
         self._publisher = self.create_publisher(Imu, self._config.ros_topic, 10)
+        self._monitor_publisher = (self.create_publisher(Imu, self._config.monitor_imu_topic, 10)
+                                   if self._config.monitor_imu_topic else None)
+        self._monitor_interval = 1.0 / self._config.monitor_imu_rate
+        self._last_monitor_publish = None
         self._raw_publisher = (self.create_publisher(Imu, self._config.raw_ros_topic, 10)
                                if self._config.raw_ros_topic else None)
         self._joint_publisher = (self.create_publisher(JointState, self._config.joint_states_topic, 10)
@@ -434,6 +449,15 @@ class DdsImuBridge(Node):
                 ros_msg.linear_acceleration_covariance, self._config.accelerometer_scale)
             ros_msg = corrected
         self._publisher.publish(ros_msg)
+        self._publish_monitor_imu(ros_msg)
+
+    def _publish_monitor_imu(self, msg) -> None:
+        if self._monitor_publisher is None:
+            return
+        now = time.monotonic()
+        if self._last_monitor_publish is None or now - self._last_monitor_publish >= self._monitor_interval:
+            self._monitor_publisher.publish(msg)
+            self._last_monitor_publish = now
 
     def _dds_motion_handler(self, msg) -> None:
         try:
