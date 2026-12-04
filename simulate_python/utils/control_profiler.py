@@ -23,7 +23,10 @@ class ControlProfiler:
         for name, values in sorted(self.samples.items()):
             ordered = sorted(values)
             p95 = ordered[max(0, math.ceil(len(ordered) * .95) - 1)]
-            parts.append(f'{name}: n={len(values)} avg={sum(values)/len(values)*1000:.3f}ms p95={p95*1000:.3f}ms max={ordered[-1]*1000:.3f}ms')
+            summary = f'{name}: n={len(values)} avg={sum(values)/len(values)*1000:.3f}ms p95={p95*1000:.3f}ms max={ordered[-1]*1000:.3f}ms'
+            if name in ('controller_work', 'control_start_interval', 'motor_send_interval'):
+                summary += f' over20ms={sum(value > .020 for value in values)}'
+            parts.append(summary)
         self.emit('CONTROL_PROFILE window=%.2fs %s' % (duration, ' | '.join(parts)))
         self.samples.clear()
         self.started = now

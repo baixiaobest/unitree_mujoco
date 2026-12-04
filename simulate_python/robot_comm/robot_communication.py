@@ -223,6 +223,13 @@ class RobotCommunication:
             # Publish the command
             if not getattr(self, "motor_output_disabled", False):
                 self.low_cmd_publisher.Write(cmd)
+                # Updated only after an actual write; inference tests suppress output.
+                sent_at = time.perf_counter()
+                previous = getattr(self, "last_motor_send_time", None)
+                self.last_motor_send_time = sent_at
+                profiler = getattr(self, "motor_send_profiler", None)
+                if profiler is not None and previous is not None:
+                    profiler.record("motor_send_interval", sent_at - previous)
             return True
             
         except Exception as e:

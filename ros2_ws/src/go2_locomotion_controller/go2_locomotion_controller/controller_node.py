@@ -299,6 +299,7 @@ class ControllerNode(Node):
                     from utils.control_profiler import ControlProfiler
                     profile = ControlProfiler(self.get_logger().info)
                     self._env.control_profiler = profile
+                    self._env.robot_comm.motor_send_profiler = profile
                 period = 1.0 / cfg["rate"]
                 window_start = time.perf_counter()
                 window_steps = 0
@@ -308,9 +309,13 @@ class ControllerNode(Node):
                     start = time.perf_counter()
                     if previous_start is not None:
                         window_max_interval = max(window_max_interval, start - previous_start)
+                        if profile:
+                            profile.record("control_start_interval", start - previous_start)
                     previous_start = start
                     self._process_request()
                     age = self._low_state_age()
+                    if profile and age is not None:
+                        profile.record("low_state_age", age)
                     if self._inference_test:
                         self._state = "inference_test"
                         if age is None or age > 0.2 or not self._env.is_laid_down or self._env.is_standing:
