@@ -320,10 +320,34 @@ def low_quantile(values: deque[tuple[int, int]]) -> int:
     return ordered[index]
 
 
+class BridgeProfiler:
+    """Aggregate elapsed wall time; caller serializes access with the bridge lock."""
+    def __init__(self, logger, interval=5.0):
+        self.logger = logger
+        self.interval = interval
+        self.started = time.perf_counter()
+        self.samples = {}
+
+    def record(self, name, elapsed):
+        count, total, maximum = self.samples.get(name, (0, 0.0, 0.0))
+        self.samples[name] = (count + 1, total + elapsed, max(maximum, elapsed))
+
+    def report(self):
+        now = time.perf_counter()
+        duration = now - self.started
+        if duration < self.interval:
+            return
+        parts = [f"{name}: {count / duration:.1f}Hz avg={total / count * 1000:.3f}ms max={maximum * 1000:.3f}ms" for name, (count, total, maximum) in sorted(self.samples.items())]
+        self.logger.info("IMU_PROFILE window=%.2fs %s" % (duration, " | ".join(parts)))
+        self.samples.clear()
+        self.started = now
+
+
 class DdsImuBridge(Node):
     def __init__(self, config: BridgeConfig, channel_subscriber_cls, dds_lowstate_type) -> None:
         super().__init__("go2_imu_bridge")
         self._config = config
+        self._profiler = BridgeProfiler(self.get_logger()) if os.environ.get("GO2_IMU_PROFILE") == "1" else None
         self._publisher = self.create_publisher(Imu, self._config.ros_topic, 10)
         self._monitor_publisher = (self.create_publisher(Imu, self._config.monitor_imu_topic, 10)
                                    if self._config.monitor_imu_topic else None)
@@ -373,16 +397,26 @@ class DdsImuBridge(Node):
 
     def _dds_lowstate_handler(self, msg) -> None:
         try:
+            started = time.perf_counter() if self._profiler else 0.0
             with self._motion_lock:
+                acquired = time.perf_counter() if self._profiler else 0.0
                 if rclpy.ok():
                     self._handle_lowstate(msg)
+                if self._profiler:
+                    ended = time.perf_counter()
+                    self._profiler.record("lowstate_lock_wait", acquired - started)
+                    self._profiler.record("lowstate_total", ended - started)
+                    self._profiler.report()
         except Exception:
             if rclpy.ok():
                 raise
 
     def _handle_lowstate(self, msg) -> None:
         receive_time_ns = self.get_clock().now().nanoseconds
+        prof_start = time.perf_counter() if self._profiler else 0.0
         stamp_ns = self._stamp_from_tick(int(msg.tick), receive_time_ns)
+        if self._profiler:
+            self._profiler.record("timestamp", time.perf_counter() - prof_start)
         tick = int(msg.tick) & (LOWSTATE_TICK_WRAPAROUND - 1)
         self._recent_tick_stamps[tick] = stamp_ns
         if len(self._recent_tick_stamps) > 1024:
@@ -397,11 +431,15 @@ class DdsImuBridge(Node):
             or stamp_ns - self._last_joint_stamp_ns >= JOINT_STATES_INTERVAL_NS
             or stamp_ns < self._last_joint_stamp_ns
         ):
+            joint_start = time.perf_counter() if self._profiler else 0.0
             joint_state = joint_state_from_lowstate(msg, stamp_ns)
             if joint_state is not None:
                 self._joint_publisher.publish(joint_state)
                 self._last_joint_stamp_ns = stamp_ns
+            if self._profiler:
+                self._profiler.record("joint_publish", time.perf_counter() - joint_start)
 
+        convert_start = time.perf_counter() if self._profiler else 0.0
         imu_state = msg.imu_state
         quaternion = [float(value) for value in imu_state.quaternion]
         gyroscope = [float(value) for value in imu_state.gyroscope]
@@ -448,7 +486,12 @@ class DdsImuBridge(Node):
             corrected.linear_acceleration_covariance = scale_covariance(
                 ros_msg.linear_acceleration_covariance, self._config.accelerometer_scale)
             ros_msg = corrected
+        if self._profiler:
+            self._profiler.record("imu_convert", time.perf_counter() - convert_start)
+            publish_start = time.perf_counter()
         self._publisher.publish(ros_msg)
+        if self._profiler:
+            self._profiler.record("imu_publish", time.perf_counter() - publish_start)
         self._publish_monitor_imu(ros_msg)
 
     def _publish_monitor_imu(self, msg) -> None:
@@ -475,6 +518,7 @@ class DdsImuBridge(Node):
                 raise
 
     def _publish_motion(self, msg, stamp_ns: int) -> None:
+        motion_start = time.perf_counter() if self._profiler else 0.0
         linear = (float(msg.linear_x), float(msg.linear_y), float(msg.linear_z))
         angular = (float(msg.angular_x), float(msg.angular_y), float(msg.angular_z))
         if not self._motion_integrator.update(stamp_ns, int(msg.sequence), linear, angular):
@@ -497,6 +541,8 @@ class DdsImuBridge(Node):
         odom.twist.twist.linear.x, odom.twist.twist.linear.y, odom.twist.twist.linear.z = linear
         odom.twist.twist.angular.x, odom.twist.twist.angular.y, odom.twist.twist.angular.z = angular
         self._odom_publisher.publish(odom)
+        if self._profiler:
+            self._profiler.record("motion_publish", time.perf_counter() - motion_start)
 
     @staticmethod
     def _is_finite_vector(values: list[float]) -> bool:
