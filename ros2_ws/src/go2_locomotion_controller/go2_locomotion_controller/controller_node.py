@@ -287,6 +287,11 @@ class ControllerNode(Node):
                 if self._sim.error is not None:
                     raise RuntimeError(f"MuJoCo simulation stopped: {self._sim.error}")
             else:
+                from utils.odometry_publisher import AsyncEstimatedOdometryPublisher
+                if self._env._estimated_odometry_publisher is not None:
+                    self._env._estimated_odometry_publisher = AsyncEstimatedOdometryPublisher(
+                        self._env._estimated_odometry_publisher
+                    )
                 deadline = time.monotonic() + 5.0
                 while not self._state_fresh() and time.monotonic() < deadline and not self._stop.is_set():
                     time.sleep(0.05)

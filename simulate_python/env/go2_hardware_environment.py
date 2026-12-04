@@ -17,7 +17,7 @@ from mdp.commands import (
 from time import perf_counter, sleep, time
 import torch
 import math
-from utils.odometry_publisher import EstimatedOdometryPublisher
+from utils.odometry_publisher import EstimatedOdometryPublisher, AsyncEstimatedOdometryPublisher
 from utils.velocity_estimates import split_velocity_estimate
 from utils.policy_outputs import outputs_to_cpu
 from utils.robot_posture import RobotPostureState, TOPIC_ROBOT_POSTURE
@@ -715,7 +715,6 @@ class GO2HardwareEnvironment(Go2Environment):
         # Store policy output for observation
         self._last_policy_output = policy_action.detach()
 
-        base_state = self.robot_comm.get_base_state()
         if self._estimated_odometry_publisher is not None:
             self._estimated_odometry_publisher.publish(
                 estimated_linear_velocity=estimated_base_lin_vel,
@@ -734,6 +733,7 @@ class GO2HardwareEnvironment(Go2Environment):
 
         # Log data if enabled
         if self.enable_logging and self.logger:
+            base_state = self.robot_comm.get_base_state()
             current_obs = self._observation_manager.get_obs_map()
             
             # Log all relevant data
@@ -859,7 +859,10 @@ class GO2HardwareEnvironment(Go2Environment):
         self.robot_posture_publisher.Close()
         self.controller_command_debug_publisher.Close()
         if self._estimated_odometry_publisher is not None:
-            self._estimated_odometry_publisher.publisher.Close()
+            if isinstance(self._estimated_odometry_publisher, AsyncEstimatedOdometryPublisher):
+                self._estimated_odometry_publisher.close()
+            else:
+                self._estimated_odometry_publisher.publisher.Close()
         if self.command_manager is not None:
             for _, command in self.command_manager.command_instances:
                 for name in ("_vel_cmd_subscriber", "_mode_publisher"):

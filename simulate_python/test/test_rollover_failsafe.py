@@ -163,6 +163,41 @@ def test_motion_message_prepared_without_transmitting():
     assert publisher.publisher.Write.call_args.args[0].tick == 43
 
 
+def test_async_motion_telemetry_keeps_latest_pending_sample():
+    import threading
+    from utils.odometry_publisher import AsyncEstimatedOdometryPublisher
+
+    entered = threading.Event()
+    release = threading.Event()
+    delivered = threading.Event()
+    ticks = []
+
+    def slow_publish(*args):
+        ticks.append(args[2])
+        entered.set()
+        release.wait(1)
+        if len(ticks) == 2:
+            delivered.set()
+
+    underlying = Mock()
+    underlying.publish.side_effect = slow_publish
+    worker = AsyncEstimatedOdometryPublisher(underlying)
+    try:
+        values = (torch.zeros(3), torch.zeros(3))
+        assert worker.publish(*values, 1, False)
+        assert entered.wait(1)
+        assert worker.publish(*values, 2, False)
+        assert worker.publish(*values, 3, False)
+        assert worker.publish(*values, 4, False, transmit=False)
+        release.set()
+        assert delivered.wait(1)
+        assert ticks == [1, 3]
+    finally:
+        release.set()
+        worker.close()
+    underlying.publisher.Close.assert_called_once()
+
+
 @pytest.mark.parametrize('disabled', [False, True])
 def test_motor_packet_fields_and_crc_are_identical_with_output_inhibited(disabled):
     from robot_comm.robot_communication import RobotCommunication
