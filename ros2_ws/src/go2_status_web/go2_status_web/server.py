@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import uvicorn
+from websockets.exceptions import ConnectionClosed
 from ament_index_python.packages import get_package_share_directory
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
@@ -91,7 +92,7 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
                     break
                 await ws.send_json(runtime.node.snapshot())
                 await asyncio.sleep(0.1)
-        except (WebSocketDisconnect, OSError, RuntimeError):
+        except (WebSocketDisconnect, ConnectionClosed, OSError, RuntimeError):
             pass
 
     @app.websocket("/ws/gamepad")
@@ -112,8 +113,8 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
                 await ws.close(code=1008)
                 return
             control_owner = ws
-        await ws.send_json({"accepted": True})
         try:
+            await ws.send_json({"accepted": True})
             while True:
                 if not authorized(session):
                     break
@@ -126,7 +127,7 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
                 if not isinstance(sample, dict):
                     break
                 runtime.node.send_gamepad(sample.get("axes"), sample.get("buttons"))
-        except (WebSocketDisconnect, ValueError, TypeError):
+        except (WebSocketDisconnect, ConnectionClosed, OSError, ValueError, TypeError):
             pass
         finally:
             runtime.node.neutral()
@@ -135,7 +136,7 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
                     control_owner = None
             try:
                 await ws.close()
-            except (WebSocketDisconnect, RuntimeError, OSError):
+            except (WebSocketDisconnect, ConnectionClosed, RuntimeError, OSError):
                 pass
 
     app.mount("/assets", StaticFiles(directory=static_dir / "assets", follow_symlink=True), name="assets")

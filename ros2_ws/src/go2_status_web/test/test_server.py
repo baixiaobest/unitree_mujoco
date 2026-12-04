@@ -161,3 +161,39 @@ def test_telemetry_preserves_distinct_diagnostic_publishers():
         callback(msg)
     adapter._flush_telemetry()
     assert {v['name'] for v in adapter._latest['diagnostics']['value']} == {'controller', 'navigation'}
+
+
+def test_status_stream_handles_legacy_uvicorn_browser_disconnect():
+    import asyncio
+    from unittest.mock import AsyncMock
+    from websockets.exceptions import ConnectionClosedOK
+    node = FakeRosNode()
+    app = create_app("0123456789abcdef", Path(__file__).resolve().parents[1] / "web/dist", SimpleNamespace(node=node))
+    with TestClient(app, base_url="https://testserver") as client:
+        client.post("/api/login", json={"token": "0123456789abcdef"})
+        ws = SimpleNamespace(cookies={"go2_session": client.cookies.get("go2_session")},
+                             headers={"origin": "https://testserver", "host": "testserver"},
+                             accept=AsyncMock(), send_json=AsyncMock(side_effect=ConnectionClosedOK(None, None)),
+                             close=AsyncMock())
+        endpoint = next(route.endpoint for route in app.routes if route.path == "/ws/status")
+        asyncio.run(endpoint(ws))
+        ws.send_json.assert_awaited_once()
+
+
+def test_gamepad_disconnect_during_acceptance_releases_ownership():
+    import asyncio
+    from unittest.mock import AsyncMock
+    from websockets.exceptions import ConnectionClosedOK
+    node = FakeRosNode()
+    app = create_app("0123456789abcdef", Path(__file__).resolve().parents[1] / "web/dist", SimpleNamespace(node=node))
+    with TestClient(app, base_url="https://testserver") as client:
+        client.post("/api/login", json={"token": "0123456789abcdef"})
+        ws = SimpleNamespace(cookies={"go2_session": client.cookies.get("go2_session")},
+                             headers={"origin": "https://testserver", "host": "testserver"},
+                             accept=AsyncMock(), send_json=AsyncMock(side_effect=ConnectionClosedOK(None, None)),
+                             close=AsyncMock(side_effect=ConnectionClosedOK(None, None)))
+        endpoint = next(route.endpoint for route in app.routes if route.path == "/ws/gamepad")
+        asyncio.run(endpoint(ws))
+        assert node.last == ([0] * 4, [False] * 16)
+        asyncio.run(endpoint(ws))
+        assert ws.send_json.await_args.args == ({"accepted": True},)
