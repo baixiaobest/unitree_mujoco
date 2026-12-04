@@ -201,7 +201,7 @@ class ControllerNode(Node):
             else:
                 env_type = GO2HardwareEnvironment
 
-            robot_comm = RobotCommunication(device=cfg["device"])
+            robot_comm = RobotCommunication(device="cpu")
             self._env = env_type(
                 robot_comm=robot_comm, model_path=cfg["model_path"], device=cfg["device"],
                 kp=cfg["kp"], kd=cfg["kd"], rate=cfg["rate"],

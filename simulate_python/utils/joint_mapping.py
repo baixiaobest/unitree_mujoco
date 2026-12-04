@@ -8,6 +8,8 @@ class JointMapping:
         self.unitree_joint_order = unitree_joint_order
         self.mapping= self._construct_mapping()
         self.device = device
+        self._policy_indices = [self.mapping[i] for i in range(len(self.mapping))]
+        self._unitree_indices = [self._policy_indices.index(i) for i in range(len(self.mapping))]
 
     def _construct_mapping(self):
         """Constructs a mapping from policy joint order to Unitree joint order."""
@@ -29,9 +31,7 @@ class JointMapping:
             Tensor of shape (12,) in Unitree joint order
         """
         scaled_and_offset = scale * policy_action + (0 if offset is None else offset)
-        unitree_action = torch.zeros_like(scaled_and_offset, device=self.device)
-        for policy_idx, unitree_idx in self.mapping.items():
-            unitree_action[unitree_idx] = scaled_and_offset[policy_idx]
+        unitree_action = scaled_and_offset[self._unitree_indices]
         
         return unitree_action
     
@@ -46,9 +46,7 @@ class JointMapping:
         Returns:
             Tensor of shape (12,) in policy joint order
         """
-        policy_action = torch.zeros_like(unitree_action, device=self.device)
-        for policy_idx, unitree_idx in self.mapping.items():
-            policy_action[policy_idx] = unitree_action[unitree_idx]
+        policy_action = unitree_action[self._policy_indices]
 
         policy_action = (policy_action - (0 if offset is None else offset)) / scale
         

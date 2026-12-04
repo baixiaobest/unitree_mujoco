@@ -26,7 +26,7 @@ class CommandManager:
         self.manager_cfg = manager_cfg
 
         self.command_instances = [(name, cmd_class(env, cmd_cfg, device)) for name, cmd_class, cmd_cfg  in manager_cfg.commands]
-        self.prev_resample_time = torch.zeros(len(manager_cfg.commands), device=device)
+        self.prev_resample_time = [0.0] * len(manager_cfg.commands)
 
         for _, cmd in self.command_instances:
             cmd.resample()  # Initialize each command

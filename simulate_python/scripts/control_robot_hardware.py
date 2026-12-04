@@ -148,7 +148,7 @@ def main():
         print("Connecting to real hardware")
         ChannelFactoryInitialize(HARDWARE_DOMAIN_ID, HARDWARE_INTERFACE)
 
-    robot_comm = RobotCommunication(device=DEVICE)
+    robot_comm = RobotCommunication(device="cpu")
     env_cls = create_simulation_env_class(GO2HardwareEnvironment) if is_simulation else GO2HardwareEnvironment
     env = env_cls(
         robot_comm=robot_comm,

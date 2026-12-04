@@ -19,6 +19,7 @@ import torch
 import math
 from utils.odometry_publisher import EstimatedOdometryPublisher
 from utils.velocity_estimates import split_velocity_estimate
+from utils.policy_outputs import outputs_to_cpu
 from utils.robot_posture import RobotPostureState, TOPIC_ROBOT_POSTURE
 from utils.robot_logger import RobotLogger  # Import the logger
 from utils.locomotion_mode import TOPIC_CONTROLLER_COMMAND_DEBUG
@@ -45,7 +46,8 @@ class GO2HardwareEnvironment(Go2Environment):
     def __init__(self, robot_comm, model_path, device="cpu", up_down_test=False, rate=200, kp=25.0, kd=0.5,
                  log_dir="logs", log_frequency=10, enable_logging=True, policy_mode="position_control",
                  runtime_mode="hardware", debug_print=False, browser_gamepad_source=None):
-        super().__init__(robot_comm, device, kp=kp, kd=kd)
+        self.model_device = torch.device(device)
+        super().__init__(robot_comm, "cpu", kp=kp, kd=kd)
         self.browser_gamepad_source = browser_gamepad_source
 
         self.model_path = model_path
@@ -70,7 +72,7 @@ class GO2HardwareEnvironment(Go2Environment):
             "velocity_commands" if self.policy_mode == "velocity_control" else "pose_commands"
         )
 
-        self.policy = torch.jit.load(self.model_path, map_location=self.device)
+        self.policy = torch.jit.load(self.model_path, map_location=self.model_device)
         self.policy_history_length = int(self.policy.horizon)
         print(f"Loaded JIT horizon from model: {self.policy_history_length}")
 
@@ -635,7 +637,7 @@ class GO2HardwareEnvironment(Go2Environment):
             policy_obs = self._get_policy_observation()
             observation_tick = self.robot_comm.low_state_tick
             observation_gyro = self.robot_comm.get_base_state()["gyroscope"].clone()
-        obs_batched = policy_obs.unsqueeze(0)
+        obs_batched = policy_obs.unsqueeze(0).to(getattr(self, "model_device", self.device))
         estimated_base_lin_vel = None
         estimated_base_ang_vel = None
         
@@ -654,6 +656,18 @@ class GO2HardwareEnvironment(Go2Environment):
             profile.record("inference_dispatch", now - stage_start)
             stage_start = now
 
+        # Complete model work with one packed device-to-host transfer. Downstream
+        # control, history, safety, logging and telemetry all consume CPU tensors.
+        policy_action, estimated_base_lin_vel, estimated_base_ang_vel = outputs_to_cpu(
+            policy_action, estimated_base_lin_vel, estimated_base_ang_vel)
+        self._last_estimated_base_lin_vel = estimated_base_lin_vel
+        self._last_estimated_base_ang_vel = estimated_base_ang_vel
+
+        if profile:
+            now = perf_counter()
+            profile.record("output_transfer", now - stage_start)
+            stage_start = now
+
         # Convert policy output to robot commands
         self.desired_positions = self.joint_map.policy_to_unitree(policy_action, self.joint_scale, self.joints_offset)
         
@@ -663,14 +677,7 @@ class GO2HardwareEnvironment(Go2Environment):
             stage_start = now
 
         if testing:
-            if str(self.device).startswith("cuda"):
-                torch.cuda.synchronize(self.device)
             self.inference_ms = (perf_counter() - inference_start) * 1000.0
-
-        if profile:
-            now = perf_counter()
-            profile.record("inference_completion_wait", now - stage_start)
-            stage_start = now
 
         # Send commands to the robot
         if not self._robot_comm.send_position_commands(self.desired_positions, self.num_joints, kp=self.Kp, kd=self.Kd):
