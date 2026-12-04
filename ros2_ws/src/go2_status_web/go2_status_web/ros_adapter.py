@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import os
 import threading
 import time
 
@@ -11,9 +12,10 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import Imu, JointState, Joy
+from types import SimpleNamespace
 from std_msgs.msg import UInt8
 from std_srvs.srv import Trigger
 
@@ -23,6 +25,12 @@ class MonitorRosAdapter(Node):
         super().__init__("go2_status_web")
         self._lock = threading.Lock()
         self._latest = {}
+        self._pending = {}
+        self.declare_parameter("telemetry_rate_hz", float(os.environ.get("GO2_MONITOR_TELEMETRY_HZ", "20")))
+        rate = float(self.get_parameter("telemetry_rate_hz").value)
+        if not math.isfinite(rate) or not 1.0 <= rate <= 60.0:
+            raise ValueError("telemetry_rate_hz must be between 1 and 60")
+        self.create_timer(1.0 / rate, self._flush_telemetry)
         self._joy_pub = self.create_publisher(Joy, "/go2/teleop/joy", 10)
         self._test_enable = self.create_client(Trigger, "/go2/inference_test_enable")
         self._test_disable = self.create_client(Trigger, "/go2/inference_test_disable")
@@ -40,19 +48,43 @@ class MonitorRosAdapter(Node):
             (DiagnosticArray, "/diagnostics", "diagnostics", self._diagnostics),
             (DiagnosticArray, "/cbf/status", "cbf_status", self._diagnostics),
         ):
-            self.create_subscription(msg_type, topic, self._callback(key, converter), 10)
+            self.create_subscription(msg_type, topic, self._receive_latest(key, converter), 1)
+
+    def _receive_latest(self, key, converter):
+        def receive(message):
+            received_at = time.time()
+            if key in ("diagnostics", "cbf_status"):
+                # Preserve distinct components even when several publishers share a topic.
+                pending = self._pending.setdefault(key, (converter, {}))[1]
+                for status in message.status:
+                    pending[status.name] = (status, received_at)
+            else:
+                self._pending[key] = (converter, message, received_at)
+        return receive
+
+    def _flush_telemetry(self):
+        pending, self._pending = self._pending, {}
+        for key, item in pending.items():
+            if key in ("diagnostics", "cbf_status"):
+                converter, entries = item
+                for status, received_at in entries.values():
+                    self._callback(key, converter)(SimpleNamespace(status=[status]), received_at)
+            else:
+                converter, message, received_at = item
+                self._callback(key, converter)(message, received_at)
 
     def _callback(self, key, converter):
-        def receive(message):
+        def receive(message, received_at=None):
+            received_at = time.time() if received_at is None else received_at
             value = converter(message)
             with self._lock:
-                if key == "diagnostics":
+                if key in ("diagnostics", "cbf_status"):
                     for entry in value:
-                        entry["received_at"] = time.time()
+                        entry["received_at"] = received_at
                     previous = self._latest.get(key, {}).get("value", [])
                     value = value + [entry for entry in previous
                                      if entry["name"] not in {item["name"] for item in value}]
-                self._latest[key] = {"value": value, "received_at": time.time()}
+                self._latest[key] = {"value": value, "received_at": received_at}
         return receive
 
     @staticmethod
@@ -148,7 +180,7 @@ class RosRuntime:
     def __init__(self):
         rclpy.init()
         self.node = MonitorRosAdapter()
-        self.executor = MultiThreadedExecutor(num_threads=2)
+        self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.node)
         self.thread = threading.Thread(target=self.executor.spin, daemon=True)
         self.thread.start()

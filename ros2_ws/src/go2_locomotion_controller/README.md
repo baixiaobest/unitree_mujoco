@@ -118,3 +118,5 @@ The same controller checks apply to ROS service calls:
 ros2 service call /go2/inference_test_enable std_srvs/srv/Trigger '{}'
 ros2 service call /go2/inference_test_disable std_srvs/srv/Trigger '{}'
 ```
+
+Monitor telemetry processing defaults to 20 Hz per topic. Set `GO2_MONITOR_TELEMETRY_HZ=10` before starting the web server to use 10 Hz (allowed range: 1–60). The monitor keeps the latest received sample; ROS topic publishers keep their original rates. Browser snapshots remain at 10 Hz.

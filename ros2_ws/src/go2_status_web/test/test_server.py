@@ -124,3 +124,40 @@ def test_inference_test_endpoint_requires_auth_and_origin():
         for name in ("test_enable", "test_disable"):
             result = client.post(f"/api/posture/{name}", headers={"Origin": "https://testserver"})
             assert result.json() == {"success": True, "message": name}
+
+
+def test_telemetry_coalesces_before_conversion_and_preserves_arrival_time():
+    adapter = object.__new__(MonitorRosAdapter)
+    adapter._lock = threading.Lock()
+    adapter._latest = {}
+    adapter._pending = {}
+    converted = []
+    def convert(msg):
+        converted.append(msg)
+        return msg
+    callback = adapter._receive_latest('imu', convert)
+    for value in range(100):
+        callback(value)
+    assert converted == []
+    arrival = adapter._pending['imu'][2]
+    adapter._flush_telemetry()
+    assert converted == [99]
+    assert adapter._latest['imu'] == {'value': 99, 'received_at': arrival}
+    adapter._flush_telemetry()
+    assert converted == [99]  # Idle timer never refreshes stale telemetry.
+
+
+def test_telemetry_preserves_distinct_diagnostic_publishers():
+    adapter = object.__new__(MonitorRosAdapter)
+    adapter._lock = threading.Lock()
+    adapter._latest = {}
+    adapter._pending = {}
+    callback = adapter._receive_latest('diagnostics', adapter._diagnostics)
+    for name in ('controller', 'navigation', 'controller'):
+        msg = DiagnosticArray()
+        status = DiagnosticStatus()
+        status.name = name
+        msg.status = [status]
+        callback(msg)
+    adapter._flush_telemetry()
+    assert {v['name'] for v in adapter._latest['diagnostics']['value']} == {'controller', 'navigation'}
