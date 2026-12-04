@@ -85,6 +85,29 @@ def test_damping_publish_failure_is_reported(env):
     assert env.rollover_latched
 
 
+def test_stand_handoff_stops_before_policy_send(env):
+    import time
+    env._robot_comm.last_low_state_monotonic = time.monotonic()
+    env._start_stand_handoff(torch.zeros(12))
+    time.sleep(0.04)
+    env._finish_stand_handoff()
+    count = env._robot_comm.send_position_commands.call_count
+    assert count > 0
+    time.sleep(0.03)
+    assert env._robot_comm.send_position_commands.call_count == count
+    assert env._stand_handoff is None
+
+
+def test_stand_handoff_rejects_stale_state(env):
+    import time
+    env._robot_comm.last_low_state_monotonic = time.monotonic() - 1
+    env._start_stand_handoff(torch.zeros(12))
+    time.sleep(0.04)
+    with pytest.raises(RuntimeError, match="LowState stale"):
+        env._finish_stand_handoff()
+    env._robot_comm.send_position_commands.assert_not_called()
+
+
 @pytest.mark.parametrize('command', ['stand_up', 'lay_down'])
 def test_posture_allowed_while_latched_then_damping_resumes(env, command):
     tilt(env, 180)

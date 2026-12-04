@@ -15,6 +15,7 @@ from mdp.commands import (
     WasdKeyboardCommandConfig,
 )
 from time import perf_counter, sleep, time
+import threading
 import torch
 import math
 from utils.odometry_publisher import EstimatedOdometryPublisher, AsyncEstimatedOdometryPublisher
@@ -58,6 +59,7 @@ class GO2HardwareEnvironment(Go2Environment):
         self.debug_print = debug_print
         self.inference_test = False
         self.inference_ms = 0.0
+        self._stand_handoff = None
         self.rollover_latched = False
         self.robot_initialized = False
         self._rate_window_start_time = time()
@@ -549,8 +551,44 @@ class GO2HardwareEnvironment(Go2Environment):
                 sleep(0.002)  # Continue at the hardware control rate
 
         self._set_robot_posture_state(RobotPostureState.STANDING, force_publish=True)
+        if getattr(self, "runtime_mode", None) == "hardware" and sim_step_callback is None and not self.rollover_latched:
+            self._start_stand_handoff(final_stand_position)
         print("Stand-up sequence complete")
         return True
+
+    def _start_stand_handoff(self, position):
+        from time import monotonic
+        stop = threading.Event()
+        handoff = {"stop": stop, "error": None, "started": monotonic()}
+        target = position.detach().clone() if isinstance(position, torch.Tensor) else list(position)
+        def hold():
+            while not stop.wait(0.01):
+                now = monotonic()
+                if now - handoff["started"] > 2.0:
+                    handoff["error"] = "first policy output timed out"
+                    return
+                last = self.robot_comm.last_low_state_monotonic
+                if last is None or now - last > 0.2:
+                    handoff["error"] = "LowState stale during stand handoff"
+                    return
+                if not self.robot_comm.send_position_commands(target, self.num_joints, kp=40.0, kd=1.0):
+                    handoff["error"] = "stand handoff command failed"
+                    return
+        handoff["thread"] = threading.Thread(target=hold, name="go2_stand_handoff", daemon=True)
+        self._stand_handoff = handoff
+        handoff["thread"].start()
+
+    def _finish_stand_handoff(self):
+        from time import monotonic
+        handoff = getattr(self, "_stand_handoff", None)
+        if handoff is None:
+            return
+        handoff["stop"].set()
+        handoff["thread"].join()
+        self._stand_handoff = None
+        if handoff["error"] or monotonic() - handoff["started"] > 2.0:
+            raise RuntimeError(handoff["error"] or "first policy output timed out")
+        print(f"Stand handoff completed in {(monotonic() - handoff['started']) * 1000:.1f} ms", flush=True)
 
     def hardware_lay_down(self, sim_step_callback=None):
         """Execute lay-down sequence using RobotCommunication
@@ -609,6 +647,11 @@ class GO2HardwareEnvironment(Go2Environment):
             self.robot_initialized = False
             print("ROLLOVER FAILSAFE: damping latched; recover robot and restart controller", flush=True)
         if self.rollover_latched:
+            handoff = getattr(self, "_stand_handoff", None)
+            if handoff is not None:
+                handoff["stop"].set()
+                handoff["thread"].join()
+                self._stand_handoff = None
             if not self.robot_comm.send_position_commands([0.0] * self.num_joints, self.num_joints, kp=0.0, kd=1.0):
                 raise RuntimeError("failed to publish rollover damping command")
         return self.rollover_latched
@@ -705,6 +748,10 @@ class GO2HardwareEnvironment(Go2Environment):
             self.inference_ms = (perf_counter() - inference_start) * 1000.0
 
         # Send commands to the robot
+        completing_handoff = getattr(self, "_stand_handoff", None) is not None
+        self._finish_stand_handoff()
+        if completing_handoff and not testing and self.enforce_rollover_failsafe():
+            return False
         if not self._robot_comm.send_position_commands(self.desired_positions, self.num_joints, kp=self.Kp, kd=self.Kd):
             raise RuntimeError("failed to publish Unitree position command")
         
@@ -854,6 +901,11 @@ class GO2HardwareEnvironment(Go2Environment):
     
     def cleanup(self):
         """Clean up resources"""
+        handoff = getattr(self, "_stand_handoff", None)
+        if handoff is not None:
+            handoff["stop"].set()
+            handoff["thread"].join()
+            self._stand_handoff = None
         if self.enable_logging and self.logger:
             self.logger.close()
         self.status_monitor_command_subscriber.Close()
