@@ -279,7 +279,9 @@ class ControllerNode(Node):
                     previous_start = start
                     self._process_request()
                     age = self._low_state_age()
-                    if age is None or age > 0.2:
+                    if self._env.enforce_rollover_failsafe():
+                        self._state = "damping"
+                    elif age is None or age > 0.2:
                         if self._low_state_gap_start is None:
                             self._low_state_gap_start = time.monotonic()
                             self.get_logger().warn(f"LowState delayed ({age if age is not None else float('nan'):.3f} s); holding last command")

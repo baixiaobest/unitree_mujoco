@@ -16,6 +16,7 @@ from mdp.commands import (
 )
 from time import perf_counter, sleep, time
 import torch
+import math
 from utils.odometry_publisher import EstimatedOdometryPublisher
 from utils.velocity_estimates import split_velocity_estimate
 from utils.robot_posture import RobotPostureState, TOPIC_ROBOT_POSTURE
@@ -53,6 +54,7 @@ class GO2HardwareEnvironment(Go2Environment):
         self.policy_mode = policy_mode
         self.runtime_mode = runtime_mode
         self.debug_print = debug_print
+        self.rollover_latched = False
         self.robot_initialized = False
         self._rate_window_start_time = time()
         self._rate_window_step_count = 0
@@ -580,7 +582,27 @@ class GO2HardwareEnvironment(Go2Environment):
         print("Lay-down sequence complete")
         return True
 
+    def enforce_rollover_failsafe(self):
+        """Latch at 75 degrees of tilt; restart control only after operator recovery."""
+        with self.robot_comm.low_state_lock:
+            q = self.robot_comm.get_base_state()["quaternion"].detach().cpu().tolist()
+        norm = sum(v * v for v in q)
+        upright = (1.0 - 2.0 * (q[1] ** 2 + q[2] ** 2) / norm
+                   if math.isfinite(norm) and norm > 1e-12 else float("nan"))
+        if not self.rollover_latched and (not math.isfinite(upright) or upright < math.cos(math.radians(75))):
+            self.rollover_latched = True
+            self.is_standing = False
+            self.is_laid_down = False
+            self.robot_initialized = False
+            print("ROLLOVER FAILSAFE: damping latched; recover robot and restart controller", flush=True)
+        if self.rollover_latched:
+            if not self.robot_comm.send_position_commands([0.0] * self.num_joints, self.num_joints, kp=0.0, kd=1.0):
+                raise RuntimeError("failed to publish rollover damping command")
+        return self.rollover_latched
+
     def step(self):
+        if self.enforce_rollover_failsafe():
+            return False
         self._maybe_publish_robot_posture_state()
         self._process_pending_remote_command()
         if not self.robot_initialized:
