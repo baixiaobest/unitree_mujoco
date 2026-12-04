@@ -111,8 +111,13 @@ def test_motor_output_inhibit_prevents_dds_publication():
     comm = RobotCommunication.__new__(RobotCommunication)
     comm.motor_output_disabled = True
     comm.low_cmd_publisher = Mock()
+    comm._clamp_position_commands = Mock(return_value=[0.] * 12)
+    comm.crc = Mock()
+    comm.crc.Crc.return_value = 123
     assert comm.send_position_commands([0.] * 12, 12)
     comm.low_cmd_publisher.Write.assert_not_called()
+    comm.crc.Crc.assert_called_once()
+    assert comm.previous_position_commands == [0.] * 12
 
 
 def test_inference_test_runs_policy_without_motor_output(env):
@@ -130,9 +135,59 @@ def test_inference_test_runs_policy_without_motor_output(env):
     env.joint_scale = 1
     env.joints_offset = torch.zeros(12)
     env._process_pending_remote_command = Mock()
+    env._publish_controller_command_debug = Mock()
+    env._maybe_print_update_rate = Mock()
+    env.Kp, env.Kd = 30., .5
+    env.enable_logging = False
+    env._estimated_odometry_publisher = Mock()
     assert env.step()
     env.policy.assert_called_once()
-    env._command_manager.update.assert_not_called()
+    env._command_manager.update.assert_called_once()
     env._process_pending_remote_command.assert_not_called()
-    env._robot_comm.send_position_commands.assert_not_called()
+    env._robot_comm.send_position_commands.assert_called_once()
+    assert env._robot_comm.motor_output_disabled is True
+    assert env._estimated_odometry_publisher.publish.call_args.kwargs["transmit"] is False
     assert env.inference_ms >= 0
+
+
+def test_motion_message_prepared_without_transmitting():
+    from utils.odometry_publisher import EstimatedOdometryPublisher
+    publisher = EstimatedOdometryPublisher.__new__(EstimatedOdometryPublisher)
+    publisher.publisher = Mock()
+    publisher._sequence = 0
+    assert publisher.publish(torch.ones(3), torch.zeros(3), 42, True, transmit=False)
+    publisher.publisher.Write.assert_not_called()
+    assert publisher._sequence == 1
+    assert publisher.publish(torch.ones(3), torch.zeros(3), 43, True)
+    publisher.publisher.Write.assert_called_once()
+    assert publisher.publisher.Write.call_args.args[0].tick == 43
+
+
+@pytest.mark.parametrize('disabled', [False, True])
+def test_motor_packet_fields_and_crc_are_identical_with_output_inhibited(disabled):
+    from robot_comm.robot_communication import RobotCommunication
+    comm = RobotCommunication.__new__(RobotCommunication)
+    comm.motor_output_disabled = disabled
+    targets = [0.1] * 12
+    comm._clamp_position_commands = Mock(return_value=targets)
+    comm.low_cmd_publisher = Mock()
+    comm.crc = Mock()
+    comm.crc.Crc.return_value = 123
+    assert comm.send_position_commands(targets, 12, kp=30., kd=.5)
+    packet = comm.crc.Crc.call_args.args[0]
+    assert packet.crc == 123
+    for motor in packet.motor_cmd[:12]:
+        assert motor.q == pytest.approx(.1)
+        assert motor.kp == 30. and motor.kd == .5
+        assert motor.dq == 0. and motor.tau == 0.
+    assert comm.low_cmd_publisher.Write.call_count == (0 if disabled else 1)
+
+
+def test_inhibited_motor_packet_errors_are_not_hidden():
+    from robot_comm.robot_communication import RobotCommunication
+    comm = RobotCommunication.__new__(RobotCommunication)
+    comm.motor_output_disabled = True
+    comm._clamp_position_commands = Mock(side_effect=ValueError('invalid target'))
+    comm.low_cmd_publisher = Mock()
+    assert not comm.send_position_commands([float('nan')] * 12, 12)
+    comm.low_cmd_publisher.Write.assert_not_called()

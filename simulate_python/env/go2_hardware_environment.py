@@ -606,6 +606,8 @@ class GO2HardwareEnvironment(Go2Environment):
 
     def step(self):
         testing = getattr(self, "inference_test", False)
+        if testing:
+            self.robot_comm.motor_output_disabled = True
         if not testing and self.enforce_rollover_failsafe():
             return False
         self._maybe_publish_robot_posture_state()
@@ -618,9 +620,8 @@ class GO2HardwareEnvironment(Go2Environment):
         self.steps += 1
 
         # Update commands
-        if not testing:
-            self._command_manager.update()
-            self._publish_controller_command_debug()
+        self._command_manager.update()
+        self._publish_controller_command_debug()
         
         # Get observation and run policy
         with self.robot_comm.low_state_lock:
@@ -643,8 +644,6 @@ class GO2HardwareEnvironment(Go2Environment):
             if str(self.device).startswith("cuda"):
                 torch.cuda.synchronize(self.device)
             self.inference_ms = (perf_counter() - inference_start) * 1000.0
-            self._last_policy_output = policy_action.detach()
-            return True
 
         # Send commands to the robot
         if not self._robot_comm.send_position_commands(self.desired_positions, self.num_joints, kp=self.Kp, kd=self.Kd):
@@ -662,6 +661,7 @@ class GO2HardwareEnvironment(Go2Environment):
                 ),
                 tick=observation_tick,
                 angular_velocity_is_learned=estimated_base_ang_vel is not None,
+                transmit=not testing,
             )
         
         # Log data if enabled

@@ -193,8 +193,6 @@ class RobotCommunication:
         Returns:
             True if command was sent successfully, False otherwise
         """
-        if getattr(self, "motor_output_disabled", False):
-            return True
         try:
             # Create a LowCmd message
             cmd = LowCmd_default()
@@ -223,7 +221,8 @@ class RobotCommunication:
             cmd.crc = self.crc.Crc(cmd)
             
             # Publish the command
-            self.low_cmd_publisher.Write(cmd)
+            if not getattr(self, "motor_output_disabled", False):
+                self.low_cmd_publisher.Write(cmd)
             return True
             
         except Exception as e:

@@ -31,6 +31,7 @@ class EstimatedOdometryPublisher:
         angular_velocity: torch.Tensor,
         tick: int | None,
         angular_velocity_is_learned: bool,
+        transmit: bool = True,
     ) -> bool:
         if estimated_linear_velocity is None or tick is None:
             return False
@@ -45,6 +46,7 @@ class EstimatedOdometryPublisher:
             angular_x=float(angular[0]), angular_y=float(angular[1]), angular_z=float(angular[2]),
             angular_velocity_source=(LEARNED_ANGULAR_VELOCITY if angular_velocity_is_learned else RAW_GYROSCOPE),
         )
-        self.publisher.Write(msg)
+        if transmit:
+            self.publisher.Write(msg)
         self._sequence += 1
         return True
