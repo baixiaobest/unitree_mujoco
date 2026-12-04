@@ -624,8 +624,16 @@ class GO2HardwareEnvironment(Go2Environment):
         self.steps += 1
 
         # Update commands
+        if profile:
+            profile.record("command_preamble", perf_counter() - stage_start)
+        command_start = perf_counter() if profile else 0.0
         self._command_manager.update()
+        if profile:
+            profile.record("command_manager", perf_counter() - command_start)
+        debug_start = perf_counter() if profile else 0.0
         self._publish_controller_command_debug()
+        if profile:
+            profile.record("command_debug_publish", perf_counter() - debug_start)
         
         if profile:
             now = perf_counter()
@@ -633,11 +641,20 @@ class GO2HardwareEnvironment(Go2Environment):
             stage_start = now
 
         # Get observation and run policy
+        lock_start = perf_counter() if profile else 0.0
         with self.robot_comm.low_state_lock:
+            acquired = perf_counter() if profile else 0.0
+            if profile:
+                profile.record("obs_lock_wait", acquired - lock_start)
             policy_obs = self._get_policy_observation()
             observation_tick = self.robot_comm.low_state_tick
             observation_gyro = self.robot_comm.get_base_state()["gyroscope"].clone()
+        if profile:
+            profile.record("obs_locked_work", perf_counter() - acquired)
+        upload_start = perf_counter() if profile else 0.0
         obs_batched = policy_obs.unsqueeze(0).to(getattr(self, "model_device", self.device))
+        if profile:
+            profile.record("obs_upload", perf_counter() - upload_start)
         estimated_base_lin_vel = None
         estimated_base_ang_vel = None
         
