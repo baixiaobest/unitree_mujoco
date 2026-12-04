@@ -605,6 +605,8 @@ class GO2HardwareEnvironment(Go2Environment):
         return self.rollover_latched
 
     def step(self):
+        profile = getattr(self, "control_profiler", None)
+        stage_start = step_start = perf_counter() if profile else 0.0
         testing = getattr(self, "inference_test", False)
         if testing:
             self.robot_comm.motor_output_disabled = True
@@ -623,6 +625,11 @@ class GO2HardwareEnvironment(Go2Environment):
         self._command_manager.update()
         self._publish_controller_command_debug()
         
+        if profile:
+            now = perf_counter()
+            profile.record("command_update", now - stage_start)
+            stage_start = now
+
         # Get observation and run policy
         with self.robot_comm.low_state_lock:
             policy_obs = self._get_policy_observation()
@@ -632,23 +639,48 @@ class GO2HardwareEnvironment(Go2Environment):
         estimated_base_lin_vel = None
         estimated_base_ang_vel = None
         
+        if profile:
+            now = perf_counter()
+            profile.record("observations", now - stage_start)
+            stage_start = now
+
         inference_start = perf_counter()
         with torch.no_grad():
             estimated_base_lin_vel, estimated_base_ang_vel = self._estimate_base_velocities(obs_batched)
             policy_action = self.policy(obs_batched).squeeze(0)
         
+        if profile:
+            now = perf_counter()
+            profile.record("inference_dispatch", now - stage_start)
+            stage_start = now
+
         # Convert policy output to robot commands
         self.desired_positions = self.joint_map.policy_to_unitree(policy_action, self.joint_scale, self.joints_offset)
         
+        if profile:
+            now = perf_counter()
+            profile.record("action_conversion", now - stage_start)
+            stage_start = now
+
         if testing:
             if str(self.device).startswith("cuda"):
                 torch.cuda.synchronize(self.device)
             self.inference_ms = (perf_counter() - inference_start) * 1000.0
 
+        if profile:
+            now = perf_counter()
+            profile.record("inference_completion_wait", now - stage_start)
+            stage_start = now
+
         # Send commands to the robot
         if not self._robot_comm.send_position_commands(self.desired_positions, self.num_joints, kp=self.Kp, kd=self.Kd):
             raise RuntimeError("failed to publish Unitree position command")
         
+        if profile:
+            now = perf_counter()
+            profile.record("motor_packet", now - stage_start)
+            stage_start = now
+
         # Store policy output for observation
         self._last_policy_output = policy_action.detach()
 
@@ -664,6 +696,11 @@ class GO2HardwareEnvironment(Go2Environment):
                 transmit=not testing,
             )
         
+        if profile:
+            now = perf_counter()
+            profile.record("motion_telemetry", now - stage_start)
+            stage_start = now
+
         # Log data if enabled
         if self.enable_logging and self.logger:
             current_obs = self._observation_manager.get_obs_map()
@@ -693,7 +730,14 @@ class GO2HardwareEnvironment(Go2Environment):
                 obs_count_down=current_obs["count_down"],
             )
 
+        if profile:
+            now = perf_counter()
+            profile.record("logging", now - stage_start)
+            stage_start = now
+
         self._maybe_print_update_rate()
+        if profile:
+            profile.record("environment_total", perf_counter() - step_start)
         return True
     
     def run(self):

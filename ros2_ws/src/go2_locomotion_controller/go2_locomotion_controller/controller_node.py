@@ -294,6 +294,11 @@ class ControllerNode(Node):
                     raise RuntimeError("no fresh LowState within 5 seconds")
                 self._env.initialize_control_session()
                 self._state = "running"
+                profile = None
+                if os.environ.get("GO2_CONTROL_PROFILE") == "1":
+                    from utils.control_profiler import ControlProfiler
+                    profile = ControlProfiler(self.get_logger().info)
+                    self._env.control_profiler = profile
                 period = 1.0 / cfg["rate"]
                 window_start = time.perf_counter()
                 window_steps = 0
@@ -342,7 +347,16 @@ class ControllerNode(Node):
                         window_start = start
                         window_steps = 0
                         window_max_step = window_max_interval = 0.0
-                    self._stop.wait(max(0.0, period - elapsed))
+                    requested_sleep = max(0.0, period - elapsed)
+                    sleep_start = time.perf_counter() if profile else 0.0
+                    self._stop.wait(requested_sleep)
+                    if profile:
+                        woke = time.perf_counter()
+                        profile.record("controller_work", elapsed)
+                        profile.record("requested_sleep", requested_sleep)
+                        profile.record("wake_delay", max(0.0, woke - sleep_start - requested_sleep))
+                        profile.record("cycle_total", woke - start)
+                        profile.report()
         except Exception as exc:
             self._fault = str(exc)
             self._state = "fault"
