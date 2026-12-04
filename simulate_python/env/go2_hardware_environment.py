@@ -447,16 +447,23 @@ class GO2HardwareEnvironment(Go2Environment):
                 # ))
             ]
         )
+        active_command = ("game_controller_velocity_command" if self.policy_mode == "velocity_control"
+                          else "game_controller_pose_2d_command")
+        command_cfg.commands = [item for item in command_cfg.commands if item[0] == active_command]
         self._command_manager = CommandManager(self, command_cfg, device=self.device)
 
     def _get_policy_observation(self):
+        extra_terms = (["base_lin_vel", "base_ang_vel", "imu_ang_vel", "imu_lin_acc",
+                        "projected_gravity", "joint_pos", "joint_vel", "actions", "count_down",
+                        self.command_observation_name] if self.enable_logging else [])
         if self.policy_mode == "velocity_control":
             return self._observation_manager.get_observation(
                 layout_name=self.policy_observation_layout,
                 use_history=True,
                 history_length=self.policy_history_length,
+                extra_terms=extra_terms,
             )
-        return self._observation_manager.get_observation(layout_name=self.policy_observation_layout)
+        return self._observation_manager.get_observation(layout_name=self.policy_observation_layout, extra_terms=extra_terms)
 
     def _estimate_base_velocities(self, obs_batched: torch.Tensor):
         if self.policy_mode != "velocity_control":

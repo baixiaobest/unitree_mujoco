@@ -112,7 +112,7 @@ class ObservationManager:
             if obs_item.use_history
         }
 
-    def update_observations(self):
+    def update_observations(self, required_names=None):
         """Refresh the current observation map and any configured history buffers."""
         if self.robot_comm is None:
             raise ValueError("Robot communication instance not set. Call set_robot_comm first.")
@@ -120,6 +120,8 @@ class ObservationManager:
         profile = getattr(self.env, "control_profiler", None)
         current_obs_map = {}
         for obs_item in self.observation_cfg.observations:
+            if required_names is not None and obs_item.name not in required_names:
+                continue
             started = perf_counter() if profile else 0.0
             obs_part = obs_item.function(self.env, self.robot_comm, **obs_item.params).flatten()
             if profile:
@@ -174,13 +176,18 @@ class ObservationManager:
             history_parts.append(history_tensor)
         return torch.cat(history_parts, dim=-1)
     
-    def get_observation(self, layout_name: str | None = None, use_history: bool = False, history_length: int | None = None):
+    def get_observation(self, layout_name: str | None = None, use_history: bool = False, history_length: int | None = None, extra_terms=None):
         """Construct observation by calling functions from observation config
         
         Returns:
             Tensor containing concatenated observation vectors
         """
-        self.update_observations()
+        required = set(self.observation_cfg.get_layout_terms(layout_name))
+        required.update(extra_terms or ())
+        unknown = required - self.observations_by_name.keys()
+        if unknown:
+            raise ValueError(f"Unknown observation terms: {sorted(unknown)}")
+        self.update_observations(required)
 
         profile = getattr(self.env, "control_profiler", None)
         started = perf_counter() if profile else 0.0
