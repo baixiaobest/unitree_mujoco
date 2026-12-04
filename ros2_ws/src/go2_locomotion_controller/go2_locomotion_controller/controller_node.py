@@ -219,155 +219,9 @@ class ControllerNode(Node):
                         pass  # A short-lived thread exited during enumeration.
                 self.get_logger().info(f"CPU affinity applied to all current threads: {sorted(self._affinity_cpus)}")
             if cfg["run_mode"] == "simulation":
-                from env.hardware_simulation_environment import HardwareSimulationEnvironment
-
-                node = self
-
-                class RosSimulationEnvironment(HardwareSimulationEnvironment):
-                    def __init__(self, control_rate, **kwargs):
-                        super().__init__(**kwargs)
-                        self.control_period = 1.0 / control_rate
-                        self.next_control_time = 0.0
-                        self.realtime_factor = 0.0
-                        self.policy_step_ms = 0.0
-                        self.physics_step_ms = 0.0
-                        self._perf_wall_start = time.perf_counter()
-                        self._perf_sim_start = self.mj_data.time
-                        self._perf_control_wall = 0.0
-                        self._perf_physics_wall = 0.0
-                        self._perf_control_count = 0
-                        self._perf_physics_count = 0
-
-                    def simulation_step(self):
-                        node._process_request()
-                        if self.mj_data.time - self.next_control_time > self.control_period:
-                            # Posture motions step MuJoCo through a separate callback.
-                            # Resume at the current simulated time instead of trying
-                            # to replay every missed policy tick.
-                            self.next_control_time = self.mj_data.time
-                        start = time.perf_counter()
-                        # Physics runs at the MuJoCo timestep; policy inference runs
-                        # at the requested controller rate.
-                        if self.mj_data.time + self.mj_model.opt.timestep >= self.next_control_time:
-                            super().simulation_step()
-                            self.next_control_time += self.control_period
-                            self._perf_control_wall += time.perf_counter() - start
-                            self._perf_control_count += 1
-                        else:
-                            with self.locker:
-                                import mujoco
-                                mujoco.mj_step(self.mj_model, self.mj_data)
-                            self._perf_physics_wall += time.perf_counter() - start
-                            self._perf_physics_count += 1
-                        now = time.perf_counter()
-                        if now - self._perf_wall_start >= 3.0:
-                            self.realtime_factor = (self.mj_data.time - self._perf_sim_start) / (now - self._perf_wall_start)
-                            self.policy_step_ms = 1000.0 * self._perf_control_wall / max(1, self._perf_control_count)
-                            self.physics_step_ms = 1000.0 * self._perf_physics_wall / max(1, self._perf_physics_count)
-                            node.get_logger().info(
-                                f"Simulation: {self.realtime_factor:.2f}x real time, "
-                                f"control step {self.policy_step_ms:.1f} ms, "
-                                f"physics step {self.physics_step_ms:.1f} ms"
-                            )
-                            self._perf_wall_start = now
-                            self._perf_sim_start = self.mj_data.time
-                            self._perf_control_wall = self._perf_physics_wall = 0.0
-                            self._perf_control_count = self._perf_physics_count = 0
-
-                scene = cfg["sim_scene_path"]
-                if not Path(scene).is_file():
-                    raise ValueError("sim_scene_path must point to a MuJoCo scene")
-                self._sim = RosSimulationEnvironment(control_rate=cfg["rate"], scene_path=scene,
-                                                     state_publish_interval=0.01)
-                self._sim.hardware_env = self._env
-                self._sim.start()
-                self._state = "running"
-                while not self._stop.is_set() and self._sim.running:
-                    time.sleep(0.05)
-                if self._sim.error is not None:
-                    raise RuntimeError(f"MuJoCo simulation stopped: {self._sim.error}")
+                self._run_simulation()
             else:
-                from utils.odometry_publisher import AsyncEstimatedOdometryPublisher
-                if self._env._estimated_odometry_publisher is not None:
-                    self._env._estimated_odometry_publisher = AsyncEstimatedOdometryPublisher(
-                        self._env._estimated_odometry_publisher
-                    )
-                deadline = time.monotonic() + 5.0
-                while not self._state_fresh() and time.monotonic() < deadline and not self._stop.is_set():
-                    time.sleep(0.05)
-                if not self._state_fresh():
-                    raise RuntimeError("no fresh LowState within 5 seconds")
-                self._env.initialize_control_session()
-                self._state = "running"
-                profile = None
-                if os.environ.get("GO2_CONTROL_PROFILE") == "1":
-                    from utils.control_profiler import ControlProfiler
-                    profile = ControlProfiler(self.get_logger().info)
-                    self._env.control_profiler = profile
-                    self._env.robot_comm.motor_send_profiler = profile
-                period = 1.0 / cfg["rate"]
-                window_start = time.perf_counter()
-                window_steps = 0
-                window_max_step = window_max_interval = 0.0
-                previous_start = None
-                while not self._stop.is_set():
-                    start = time.perf_counter()
-                    if previous_start is not None:
-                        window_max_interval = max(window_max_interval, start - previous_start)
-                        if profile:
-                            profile.record("control_start_interval", start - previous_start)
-                    previous_start = start
-                    self._process_request()
-                    age = self._low_state_age()
-                    if profile and age is not None:
-                        profile.record("low_state_age", age)
-                    if self._inference_test:
-                        self._state = "inference_test"
-                        if age is None or age > 0.2 or not self._env.is_laid_down or self._env.is_standing:
-                            raise RuntimeError("Inference test stopped: laid-down state or fresh telemetry lost")
-                        self._env.step()
-                    elif self._env.enforce_rollover_failsafe():
-                        self._state = "damping"
-                    elif age is None or age > 0.2:
-                        self._env._finish_stand_handoff()
-                        if self._low_state_gap_start is None:
-                            self._low_state_gap_start = time.monotonic()
-                            self.get_logger().warn(f"LowState delayed ({age if age is not None else float('nan'):.3f} s); holding last command")
-                        if time.monotonic() - self._low_state_gap_start > 1.0:
-                            raise RuntimeError(f"LowState unavailable for more than 1 second (latest age: {age})")
-                        previous = self._env.robot_comm.previous_position_commands
-                        if previous is not None and self._env.robot_initialized:
-                            if not self._env.robot_comm.send_position_commands(
-                                previous, self._env.num_joints, kp=cfg["kp"], kd=cfg["kd"]
-                            ):
-                                raise RuntimeError("failed to hold last position command")
-                    else:
-                        if self._low_state_gap_start is not None:
-                            self.get_logger().info(f"LowState recovered (age {age:.3f} s)")
-                            self._low_state_gap_start = None
-                        self._env.step()
-                    elapsed = time.perf_counter() - start
-                    self._step_overruns += elapsed > period
-                    window_steps += 1
-                    window_max_step = max(window_max_step, elapsed)
-                    if start - window_start >= 1.0:
-                        duration = start - window_start
-                        self._control_rate_hz = window_steps / duration
-                        self._control_max_step_ms = window_max_step * 1000.0
-                        self._control_max_interval_ms = window_max_interval * 1000.0
-                        window_start = start
-                        window_steps = 0
-                        window_max_step = window_max_interval = 0.0
-                    requested_sleep = max(0.0, period - elapsed)
-                    sleep_start = time.perf_counter() if profile else 0.0
-                    self._stop.wait(requested_sleep)
-                    if profile:
-                        woke = time.perf_counter()
-                        profile.record("controller_work", elapsed)
-                        profile.record("requested_sleep", requested_sleep)
-                        profile.record("wake_delay", max(0.0, woke - sleep_start - requested_sleep))
-                        profile.record("cycle_total", woke - start)
-                        profile.report()
+                self._run_hardware()
         except Exception as exc:
             self._fault = str(exc)
             self._state = "fault"
@@ -393,6 +247,160 @@ class ControllerNode(Node):
             if self._env is not None:
                 self._env.cleanup()
             self.gamepad.clear()
+
+    def _run_simulation(self) -> None:
+        cfg = self.config
+        from env.hardware_simulation_environment import HardwareSimulationEnvironment
+
+        node = self
+
+        class RosSimulationEnvironment(HardwareSimulationEnvironment):
+            def __init__(self, control_rate, **kwargs):
+                super().__init__(**kwargs)
+                self.control_period = 1.0 / control_rate
+                self.next_control_time = 0.0
+                self.realtime_factor = 0.0
+                self.policy_step_ms = 0.0
+                self.physics_step_ms = 0.0
+                self._perf_wall_start = time.perf_counter()
+                self._perf_sim_start = self.mj_data.time
+                self._perf_control_wall = 0.0
+                self._perf_physics_wall = 0.0
+                self._perf_control_count = 0
+                self._perf_physics_count = 0
+
+            def simulation_step(self):
+                node._process_request()
+                if self.mj_data.time - self.next_control_time > self.control_period:
+                    # Posture motions step MuJoCo through a separate callback.
+                    # Resume at the current simulated time instead of trying
+                    # to replay every missed policy tick.
+                    self.next_control_time = self.mj_data.time
+                start = time.perf_counter()
+                # Physics runs at the MuJoCo timestep; policy inference runs
+                # at the requested controller rate.
+                if self.mj_data.time + self.mj_model.opt.timestep >= self.next_control_time:
+                    super().simulation_step()
+                    self.next_control_time += self.control_period
+                    self._perf_control_wall += time.perf_counter() - start
+                    self._perf_control_count += 1
+                else:
+                    with self.locker:
+                        import mujoco
+                        mujoco.mj_step(self.mj_model, self.mj_data)
+                    self._perf_physics_wall += time.perf_counter() - start
+                    self._perf_physics_count += 1
+                now = time.perf_counter()
+                if now - self._perf_wall_start >= 3.0:
+                    self.realtime_factor = (self.mj_data.time - self._perf_sim_start) / (now - self._perf_wall_start)
+                    self.policy_step_ms = 1000.0 * self._perf_control_wall / max(1, self._perf_control_count)
+                    self.physics_step_ms = 1000.0 * self._perf_physics_wall / max(1, self._perf_physics_count)
+                    node.get_logger().info(
+                        f"Simulation: {self.realtime_factor:.2f}x real time, "
+                        f"control step {self.policy_step_ms:.1f} ms, "
+                        f"physics step {self.physics_step_ms:.1f} ms"
+                    )
+                    self._perf_wall_start = now
+                    self._perf_sim_start = self.mj_data.time
+                    self._perf_control_wall = self._perf_physics_wall = 0.0
+                    self._perf_control_count = self._perf_physics_count = 0
+
+        scene = cfg["sim_scene_path"]
+        if not Path(scene).is_file():
+            raise ValueError("sim_scene_path must point to a MuJoCo scene")
+        self._sim = RosSimulationEnvironment(control_rate=cfg["rate"], scene_path=scene,
+                                             state_publish_interval=0.01)
+        self._sim.hardware_env = self._env
+        self._sim.start()
+        self._state = "running"
+        while not self._stop.is_set() and self._sim.running:
+            time.sleep(0.05)
+        if self._sim.error is not None:
+            raise RuntimeError(f"MuJoCo simulation stopped: {self._sim.error}")
+
+    def _run_hardware(self) -> None:
+        cfg = self.config
+        from utils.odometry_publisher import AsyncEstimatedOdometryPublisher
+        if self._env._estimated_odometry_publisher is not None:
+            self._env._estimated_odometry_publisher = AsyncEstimatedOdometryPublisher(
+                self._env._estimated_odometry_publisher
+            )
+        deadline = time.monotonic() + 5.0
+        while not self._state_fresh() and time.monotonic() < deadline and not self._stop.is_set():
+            time.sleep(0.05)
+        if not self._state_fresh():
+            raise RuntimeError("no fresh LowState within 5 seconds")
+        self._env.initialize_control_session()
+        self._state = "running"
+        profile = None
+        if os.environ.get("GO2_CONTROL_PROFILE") == "1":
+            from utils.control_profiler import ControlProfiler
+            profile = ControlProfiler(self.get_logger().info)
+            self._env.control_profiler = profile
+            self._env.robot_comm.motor_send_profiler = profile
+        period = 1.0 / cfg["rate"]
+        window_start = time.perf_counter()
+        window_steps = 0
+        window_max_step = window_max_interval = 0.0
+        previous_start = None
+        while not self._stop.is_set():
+            start = time.perf_counter()
+            if previous_start is not None:
+                window_max_interval = max(window_max_interval, start - previous_start)
+                if profile:
+                    profile.record("control_start_interval", start - previous_start)
+            previous_start = start
+            self._process_request()
+            age = self._low_state_age()
+            if profile and age is not None:
+                profile.record("low_state_age", age)
+            if self._inference_test:
+                self._state = "inference_test"
+                if age is None or age > 0.2 or not self._env.is_laid_down or self._env.is_standing:
+                    raise RuntimeError("Inference test stopped: laid-down state or fresh telemetry lost")
+                self._env.step()
+            elif self._env.enforce_rollover_failsafe():
+                self._state = "damping"
+            elif age is None or age > 0.2:
+                self._env._finish_stand_handoff()
+                if self._low_state_gap_start is None:
+                    self._low_state_gap_start = time.monotonic()
+                    self.get_logger().warn(f"LowState delayed ({age if age is not None else float('nan'):.3f} s); holding last command")
+                if time.monotonic() - self._low_state_gap_start > 1.0:
+                    raise RuntimeError(f"LowState unavailable for more than 1 second (latest age: {age})")
+                previous = self._env.robot_comm.previous_position_commands
+                if previous is not None and self._env.robot_initialized:
+                    if not self._env.robot_comm.send_position_commands(
+                        previous, self._env.num_joints, kp=cfg["kp"], kd=cfg["kd"]
+                    ):
+                        raise RuntimeError("failed to hold last position command")
+            else:
+                if self._low_state_gap_start is not None:
+                    self.get_logger().info(f"LowState recovered (age {age:.3f} s)")
+                    self._low_state_gap_start = None
+                self._env.step()
+            elapsed = time.perf_counter() - start
+            self._step_overruns += elapsed > period
+            window_steps += 1
+            window_max_step = max(window_max_step, elapsed)
+            if start - window_start >= 1.0:
+                duration = start - window_start
+                self._control_rate_hz = window_steps / duration
+                self._control_max_step_ms = window_max_step * 1000.0
+                self._control_max_interval_ms = window_max_interval * 1000.0
+                window_start = start
+                window_steps = 0
+                window_max_step = window_max_interval = 0.0
+            requested_sleep = max(0.0, period - elapsed)
+            sleep_start = time.perf_counter() if profile else 0.0
+            self._stop.wait(requested_sleep)
+            if profile:
+                woke = time.perf_counter()
+                profile.record("controller_work", elapsed)
+                profile.record("requested_sleep", requested_sleep)
+                profile.record("wake_delay", max(0.0, woke - sleep_start - requested_sleep))
+                profile.record("cycle_total", woke - start)
+                profile.report()
 
     def _publish_status(self) -> None:
         if self._env is not None:
