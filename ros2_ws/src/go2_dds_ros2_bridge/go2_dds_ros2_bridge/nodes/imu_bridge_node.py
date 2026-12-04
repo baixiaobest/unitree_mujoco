@@ -40,6 +40,8 @@ LOWSTATE_TICK_WRAPAROUND = 1 << 32
 LOWSTATE_TICK_HALF_WRAPAROUND = LOWSTATE_TICK_WRAPAROUND // 2
 CLOCK_OFFSET_WINDOW_NS = 5_000_000_000
 CLOCK_OFFSET_QUANTILE = 0.05
+CLOCK_OFFSET_SAMPLE_INTERVAL_NS = 10_000_000
+CLOCK_OFFSET_UPDATE_INTERVAL_NS = 100_000_000
 LEARNED_MOTION_DDS_TOPIC = "rt/learned_motion"
 IMU_DEFAULT_VARIANCES = {
     "orientation": 0.05,
@@ -364,6 +366,9 @@ class DdsImuBridge(Node):
         self._last_tick_raw: int | None = None
         self._tick_epoch = 0
         self._offset_samples: deque[tuple[int, int]] = deque()
+        self._last_offset_sample_ns = None
+        self._last_offset_update_ns = None
+        self._cached_offset_ns = None
         self._last_stamp_ns: int | None = None
         self._motion_lock = threading.RLock()
         self._recent_tick_stamps: dict[int, int] = {}
@@ -577,6 +582,9 @@ class DdsImuBridge(Node):
                 # 49-day counter wrap. Re-anchor the new clock epoch safely.
                 self._tick_epoch = 0
                 self._offset_samples.clear()
+                self._last_offset_sample_ns = None
+                self._last_offset_update_ns = None
+                self._cached_offset_ns = None
                 self._recent_tick_stamps.clear()
                 self._pending_motion.clear()
                 self._motion_integrator.reset_time_reference()
@@ -584,11 +592,22 @@ class DdsImuBridge(Node):
 
         self._last_tick_raw = tick_raw
         tick_ns = (self._tick_epoch + tick_raw) * LOWSTATE_TICK_NS
-        self._offset_samples.append((receive_time_ns, receive_time_ns - tick_ns))
+        # A host-clock rollback invalidates the arrival-time estimation window.
+        if self._last_offset_sample_ns is not None and receive_time_ns < self._last_offset_sample_ns:
+            self._offset_samples.clear()
+            self._last_offset_sample_ns = None
+            self._last_offset_update_ns = None
+            self._cached_offset_ns = None
+        if self._last_offset_sample_ns is None or receive_time_ns - self._last_offset_sample_ns >= CLOCK_OFFSET_SAMPLE_INTERVAL_NS:
+            self._offset_samples.append((receive_time_ns, receive_time_ns - tick_ns))
+            self._last_offset_sample_ns = receive_time_ns
         oldest_allowed_ns = receive_time_ns - CLOCK_OFFSET_WINDOW_NS
         while self._offset_samples and self._offset_samples[0][0] < oldest_allowed_ns:
             self._offset_samples.popleft()
-        stamp_ns = tick_ns + low_quantile(self._offset_samples)
+        if self._cached_offset_ns is None or receive_time_ns - self._last_offset_update_ns >= CLOCK_OFFSET_UPDATE_INTERVAL_NS:
+            self._cached_offset_ns = low_quantile(self._offset_samples)
+            self._last_offset_update_ns = receive_time_ns
+        stamp_ns = tick_ns + self._cached_offset_ns
         # Preserve monotonic ROS timestamps even if a source delivers an old
         # sample after a newer one.
         if self._last_stamp_ns is not None and stamp_ns < self._last_stamp_ns:
