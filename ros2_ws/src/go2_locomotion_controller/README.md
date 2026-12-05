@@ -130,11 +130,10 @@ The original PyQt monitor remains in `simulate_python/scripts/status_monitor.py`
 
 ### Inference test (hardware)
 
-In the monitor's **Controller** tab, select **Enable inference test** while the robot is resting laid down. The controller rejects entry while standing, transitioning, with stale state, or after a rollover. During testing, posture commands are rejected and all motor output is inhibited, including requests through ROS or the shared environment. Driving input is ignored. The loop runs observations, model inference and action conversion; CUDA completion is included in the displayed inference time. Compare the loop rate, inference time, max step and max interval in this tab.
+Enable only while the hardware is laid down. It runs the policy without sending motor commands; posture requests are blocked. Disable returns to laid-down idle. Stale state stops the test and keeps output inhibited until restart. Simulation does not support this test.
 
-**Disable inference test** returns to laid-down idle without starting locomotion. Loss of fresh state stops testing with a controller fault and keeps motor output inhibited until restart. This mode does not measure motor publication time. Simulation mode currently rejects this diagnostic mode.
+Use the monitor's **Controller** tab or call:
 
-The same controller checks apply to ROS service calls:
 ```bash
 ros2 service call /go2/inference_test_enable std_srvs/srv/Trigger '{}'
 ros2 service call /go2/inference_test_disable std_srvs/srv/Trigger '{}'
