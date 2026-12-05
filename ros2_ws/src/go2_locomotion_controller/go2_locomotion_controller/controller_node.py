@@ -491,7 +491,23 @@ class ControllerNode(Node):
             self.get_logger().error("Controller worker did not stop within 120 seconds")
 
 
+def _preload_control_runtime() -> None:
+    """Load native control dependencies before ROS starts concurrent workers.
+
+    On the Jetson, first importing this runtime from go2_control while the
+    executor is active can crash CycloneDDS in sertype_free when creating the
+    second SDK RPC topic. Imports alone create no robot channels or commands.
+    Keep the worker's imports too: they then use these cached modules.
+    """
+    from importlib import import_module
+
+    for module in ("unitree_sdk2py.core.channel", "robot_comm.robot_communication",
+                   "env.go2_hardware_environment"):
+        import_module(module)
+
+
 def main() -> None:
+    _preload_control_runtime()
     rclpy.init()
     node = ControllerNode()
     executor = MultiThreadedExecutor(num_threads=3)
