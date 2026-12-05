@@ -23,6 +23,8 @@ class RobotCommunication:
 
         self.device = torch.device(device)
         self.low_state_lock = threading.RLock()
+        self.motor_send_lock = threading.RLock()
+        self.emergency_damping = False
         self.low_state_tick: int | None = None
         self.last_low_state_monotonic: float | None = None
         
@@ -220,21 +222,36 @@ class RobotCommunication:
             # CRITICAL: Calculate and set CRC
             cmd.crc = self.crc.Crc(cmd)
             
-            # Publish the command
-            if not getattr(self, "motor_output_disabled", False):
-                self.low_cmd_publisher.Write(cmd)
-                profiler = getattr(self, "motor_send_profiler", None)
-                if profiler is not None:
-                    sent_at = time.perf_counter()
-                    previous = getattr(self, "last_motor_send_time", None)
-                    self.last_motor_send_time = sent_at
-                    if previous is not None:
-                        profiler.record("motor_send_interval", sent_at - previous)
-            return True
-            
+            # Serialize the emergency latch with publication so no position
+            # packet can pass it after the emergency service returns.
+            from contextlib import nullcontext
+            with getattr(self, "motor_send_lock", nullcontext()):
+                if getattr(self, "emergency_damping", False):
+                    for motor in cmd.motor_cmd[:num_joints]:
+                        motor.q = 0.0
+                        motor.kp = 0.0
+                        motor.kd = 1.0
+                    cmd.crc = self.crc.Crc(cmd)
+                    self.low_cmd_publisher.Write(cmd)
+                    return True
+                return self._publish_position_packet(cmd)
+
         except Exception as e:
             print(f"Failed to send commands: {e}")
             return False
+
+    def _publish_position_packet(self, cmd):
+        # Publish the command
+        if not getattr(self, "motor_output_disabled", False):
+            self.low_cmd_publisher.Write(cmd)
+            profiler = getattr(self, "motor_send_profiler", None)
+            if profiler is not None:
+                sent_at = time.perf_counter()
+                previous = getattr(self, "last_motor_send_time", None)
+                self.last_motor_send_time = sent_at
+                if previous is not None:
+                    profiler.record("motor_send_interval", sent_at - previous)
+        return True
         
     def get_previous_position_commands(self) -> Optional[torch.Tensor]:
         """Return the previous position command as a tensor."""

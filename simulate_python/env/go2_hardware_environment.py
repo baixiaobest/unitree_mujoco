@@ -514,6 +514,8 @@ class GO2HardwareEnvironment(Go2Environment):
 
         # Execute each step using the inherited compute_standup_position method
         for i in range(total_steps):
+            if getattr(self.robot_comm, "emergency_damping", False) is True:
+                return False
             progress = i / (total_steps - 1)
             target_pos = self.compute_standup_position(progress)
             
@@ -539,6 +541,8 @@ class GO2HardwareEnvironment(Go2Environment):
         print(f"Holding final stand position for {hold_time} seconds...")
         hold_start_time = time()
         while time() - hold_start_time < hold_time:
+            if getattr(self.robot_comm, "emergency_damping", False) is True:
+                return False
             if not self._robot_comm.send_position_commands(final_stand_position, self.num_joints, kp=40.0, kd=1.0):
                 return False
             self._maybe_publish_robot_posture_state()
@@ -614,6 +618,8 @@ class GO2HardwareEnvironment(Go2Environment):
         # Execute each step using the inherited compute_laydown_position method
         for i in range(total_steps):
             progress = i / (total_steps - 1)
+            if getattr(self.robot_comm, "emergency_damping", False) is True:
+                return False
             target_pos = self.compute_laydown_position(progress)
             
             if not self._robot_comm.send_position_commands(target_pos, self.num_joints, kp=40.0, kd=1.0):

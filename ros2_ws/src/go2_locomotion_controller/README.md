@@ -53,6 +53,8 @@ In simulation mode, MuJoCo physics advances at its configured 5 ms timestep, sim
 
 Headless posture commands:
 
+The monitor's **Emergency damping** button asks for confirmation and calls `/go2/emergency_damping` (`std_srvs/srv/Trigger`). The controller latches Kp 0 / Kd 1 damping at the motor-send boundary, including during posture transitions and inference testing. Restart the controller to recover. It requires a working browser/server/ROS/DDS connection and may let a standing robot collapse; it is not a hardware power cut.
+
 ```bash
 ros2 service call /go2/stand_up std_srvs/srv/Trigger '{}'
 ros2 service call /go2/lay_down std_srvs/srv/Trigger '{}'

@@ -82,6 +82,7 @@ class ControllerNode(Node):
         self._group = ReentrantCallbackGroup()
         self.create_subscription(Joy, "/go2/teleop/joy", self._on_joy, 10)
         self.create_service(Trigger, "/go2/stand_up", self._stand_up, callback_group=self._group)
+        self.create_service(Trigger, "/go2/emergency_damping", self._emergency_damping, callback_group=self._group)
         self.create_service(Trigger, "/go2/lay_down", self._lay_down, callback_group=self._group)
         self.create_service(Trigger, "/go2/inference_test_enable", lambda req, res: self._request_posture("test_enable", res), callback_group=self._group)
         self.create_service(Trigger, "/go2/inference_test_disable", lambda req, res: self._request_posture("test_disable", res), callback_group=self._group)
@@ -101,10 +102,29 @@ class ControllerNode(Node):
     def _stand_up(self, _request, response):
         return self._request_posture("stand_up", response)
 
+    def _emergency_damping(self, _request, response):
+        if self._env is None:
+            response.success, response.message = False, "Controller not initialized"
+            return response
+        comm = self._env.robot_comm
+        with comm.motor_send_lock:
+            comm.emergency_damping = True
+            self._env.rollover_latched = True
+            self._env.robot_initialized = False
+            self._inference_test = self._env.inference_test = False
+            comm.motor_output_disabled = False
+            response.success = comm.send_position_commands([0.0] * self._env.num_joints, self._env.num_joints, kp=0.0, kd=1.0)
+        self._state = "damping"
+        response.message = "Emergency damping latched; restart controller to recover" if response.success else "Damping latched but DDS write failed"
+        return response
+
     def _lay_down(self, _request, response):
         return self._request_posture("lay_down", response)
 
     def _request_posture(self, name, response):
+        if self._env is not None and getattr(self._env.robot_comm, "emergency_damping", False) is True:
+            response.success, response.message = False, "Emergency damping latched; restart controller to recover"
+            return response
         if name.startswith("test_") and self.config["run_mode"] != "hardware":
             response.success, response.message = False, "Inference test currently requires hardware mode"
             return response
@@ -148,6 +168,8 @@ class ControllerNode(Node):
             request.done.set()
             return
         try:
+            if getattr(self._env.robot_comm, "emergency_damping", False) is True:
+                raise RuntimeError("Emergency damping latched; restart controller to recover")
             if request.name in ("test_enable", "test_disable"):
                 enable = request.name == "test_enable"
                 if enable and (self.config["run_mode"] != "hardware" or not self._state_fresh()
@@ -436,6 +458,7 @@ class ControllerNode(Node):
         _, _, joy_fresh = self.gamepad.snapshot()
         age = self._low_state_age()
         diagnostic.values = [KeyValue(key="inference_test", value=str(self._inference_test)),
+                             KeyValue(key="emergency_damping", value=str(bool(self._env and getattr(self._env.robot_comm, "emergency_damping", False)))),
                              KeyValue(key="low_state_fresh", value=str(self._state_fresh())),
                              KeyValue(key="low_state_age_ms", value="unknown" if age is None else f"{age * 1000.0:.1f}"),
                              KeyValue(key="control_rate_hz", value=f"{self._control_rate_hz:.1f}"),

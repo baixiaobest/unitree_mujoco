@@ -19,3 +19,7 @@
 @media(orientation:landscape){.phone-control{min-height:0}.phone-control .touch-stick{width:clamp(95px,24vh,160px);height:clamp(95px,24vh,160px)}}
 @media(max-width:600px){.phone-control{padding:16px}.phone-hud-top h2{font-size:21px}.phone-hud-meta{flex-wrap:wrap}.phone-hud-center{width:48px;height:48px}.phone-hud-center span{font-size:14px}.phone-hud-center small{font-size:7px}.phone-control .touch-stick{width:clamp(90px,23vh,130px);height:clamp(90px,23vh,130px)}.phone-posture-actions span{display:none}}
 .phone-control .phone-posture-actions .posture-button{background:#193349;color:#bcecff;border:1px solid #4a91a9;box-shadow:none}.phone-control .phone-posture-actions .posture-button.current{background:linear-gradient(135deg,#40d7e7,#7eb5ff);color:#10203c;border-color:#93ebf5;box-shadow:0 0 16px #45cfe466}.phone-control .phone-posture-actions .posture-button.current:disabled{opacity:.85}
+
+.emergency-control { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+.emergency-button { background: #b42332; color: white; border: 2px solid #ff7180; }
+.emergency-control span { color: #ffb3bb; }

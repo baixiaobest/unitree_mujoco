@@ -76,3 +76,20 @@ def test_override_retains_inference_and_stale_state_guards():
     c._state_fresh = lambda: False
     assert not process(c, 'lay_down_override').success
     c._env.execute_posture_command.assert_not_called()
+
+
+def test_emergency_bypasses_posture_queue_and_inference_test():
+    import threading
+    c = controller()
+    c._state = 'stand_up'
+    c._inference_test = c._env.inference_test = True
+    c._env.num_joints = 12
+    c._env.robot_comm.motor_send_lock = threading.RLock()
+    c._env.robot_comm.send_position_commands = Mock(return_value=True)
+    result = ControllerNode._emergency_damping(c, None, SimpleNamespace())
+    assert result.success
+    assert c._env.robot_comm.emergency_damping
+    assert c._env.rollover_latched
+    assert not c._inference_test
+    assert not c._env.robot_comm.motor_output_disabled
+    assert c._requests.empty()

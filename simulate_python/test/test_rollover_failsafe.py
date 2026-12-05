@@ -249,3 +249,20 @@ def test_inhibited_motor_packet_errors_are_not_hidden():
     comm.low_cmd_publisher = Mock()
     assert not comm.send_position_commands([float('nan')] * 12, 12)
     comm.low_cmd_publisher.Write.assert_not_called()
+
+
+@pytest.mark.parametrize('disabled', [False, True])
+def test_emergency_overrides_position_and_output_inhibit(disabled):
+    from robot_comm.robot_communication import RobotCommunication
+    comm = RobotCommunication.__new__(RobotCommunication)
+    comm.motor_send_lock = threading.RLock()
+    comm.emergency_damping = True
+    comm.motor_output_disabled = disabled
+    comm._clamp_position_commands = Mock(return_value=[.1] * 12)
+    comm.low_cmd_publisher = Mock()
+    comm.crc = Mock()
+    comm.crc.Crc.return_value = 123
+    assert comm.send_position_commands([.1] * 12, 12, kp=40., kd=1.)
+    packet = comm.low_cmd_publisher.Write.call_args.args[0]
+    assert all(m.kp == 0 and m.kd == 1 and m.q == 0 for m in packet.motor_cmd[:12])
+    assert packet.crc == 123
