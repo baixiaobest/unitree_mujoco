@@ -14,7 +14,7 @@ from mdp.commands import (
     WasdKeyboardCommand,
     WasdKeyboardCommandConfig,
 )
-from time import perf_counter, sleep, time
+from time import perf_counter, sleep, time, thread_time
 import threading
 import torch
 import math
@@ -659,6 +659,7 @@ class GO2HardwareEnvironment(Go2Environment):
     def step(self):
         profile = getattr(self, "control_profiler", None)
         stage_start = step_start = perf_counter() if profile else 0.0
+        stage_cpu = thread_time() if profile else 0.0
         testing = getattr(self, "inference_test", False)
         if testing:
             self.robot_comm.motor_output_disabled = True
@@ -688,7 +689,9 @@ class GO2HardwareEnvironment(Go2Environment):
         if profile:
             now = perf_counter()
             profile.record("command_update", now - stage_start)
+            profile.record_execution("command_update", now - stage_start, thread_time() - stage_cpu)
             stage_start = now
+            stage_cpu = thread_time()
 
         # Get observation and run policy
         lock_start = perf_counter() if profile else 0.0
@@ -711,9 +714,11 @@ class GO2HardwareEnvironment(Go2Environment):
         if profile:
             now = perf_counter()
             profile.record("observations", now - stage_start)
+            profile.record_execution("observations", now - stage_start, thread_time() - stage_cpu)
             stage_start = now
 
         inference_start = perf_counter()
+        inference_cpu = thread_time() if profile else 0.0
         with torch.no_grad():
             estimated_base_lin_vel, estimated_base_ang_vel = self._estimate_base_velocities(obs_batched)
             policy_action = self.policy(obs_batched).squeeze(0)
@@ -734,6 +739,7 @@ class GO2HardwareEnvironment(Go2Environment):
             now = perf_counter()
             profile.record("output_transfer", now - stage_start)
             profile.record("inference_roundtrip", now - inference_start)
+            profile.record_execution("inference_roundtrip", now - inference_start, thread_time() - inference_cpu)
             stage_start = now
 
         # Convert policy output to robot commands

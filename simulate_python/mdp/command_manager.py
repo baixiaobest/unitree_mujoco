@@ -3,7 +3,6 @@ from __future__ import annotations
 from env.environment import Environment
 from dataclasses import dataclass
 import torch
-from time import perf_counter
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -37,19 +36,11 @@ class CommandManager:
             cmd.setup()
     
     def update(self):
-        profile = getattr(self.env, "control_profiler", None)
-        for i, (name, cmd) in enumerate(self.command_instances):
+        for i, (_, cmd) in enumerate(self.command_instances):
             if self.env.time_elapsed - self.prev_resample_time[i] > cmd.config.resample_interval:
-                started = perf_counter() if profile else 0.0
                 cmd.resample()
-                if profile:
-                    profile.record("cmd_resample/" + name, perf_counter() - started)
                 self.prev_resample_time[i] = self.env.time_elapsed
-
-            started = perf_counter() if profile else 0.0
             cmd.update()
-            if profile:
-                profile.record("cmd_update/" + name, perf_counter() - started)
 
     def get_command(self, name: str) -> torch.Tensor:
         """Get the command tensor by name"""

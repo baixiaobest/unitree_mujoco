@@ -37,7 +37,7 @@ class ControllerNode(Node):
         super().__init__("go2_locomotion_controller")
         defaults = {
             "run_mode": "hardware", "model_path": "", "policy_mode": "velocity_control",
-            "device": "cuda", "rate": 50.0, "kp": 30.0, "kd": 0.5,
+            "device": "cpu", "rate": 50.0, "kp": 30.0, "kd": 0.5,
             "dds_domain_id": 0, "dds_interface": "enp108s0", "logging": False,
             "log_dir": str(Path.home() / ".local/share/go2_control/logs"),
             "cpu_affinity": "", "sim_scene_path": "",
@@ -335,7 +335,7 @@ class ControllerNode(Node):
         profile = None
         if os.environ.get("GO2_CONTROL_PROFILE") == "1":
             from utils.control_profiler import ControlProfiler
-            profile = ControlProfiler(self.get_logger().info)
+            profile = ControlProfiler(self.get_logger().info, control_period=1.0 / cfg["rate"])
             self._env.control_profiler = profile
             self._env.robot_comm.motor_send_profiler = profile
         period = 1.0 / cfg["rate"]
@@ -345,6 +345,7 @@ class ControllerNode(Node):
         previous_start = None
         while not self._stop.is_set():
             start = time.perf_counter()
+            cpu_start = time.thread_time() if profile else 0.0
             if previous_start is not None:
                 window_max_interval = max(window_max_interval, start - previous_start)
                 if profile:
@@ -380,6 +381,8 @@ class ControllerNode(Node):
                     self._low_state_gap_start = None
                 self._env.step()
             elapsed = time.perf_counter() - start
+            if profile:
+                profile.record_execution("controller_work", elapsed, time.thread_time() - cpu_start)
             self._step_overruns += elapsed > period
             window_steps += 1
             window_max_step = max(window_max_step, elapsed)

@@ -32,11 +32,11 @@ ros2 launch go2_locomotion_controller controller.launch.py \
   dds_interface:=wlo1
 
 ros2 launch go2_locomotion_controller controller.launch.py \
-  run_mode:=hardware device:=cuda \
+  run_mode:=hardware \
   dds_interface:=YOUR_ROBOT_NETWORK_INTERFACE
 ```
 
-The default hardware DDS domain is `0`; the simulation DDS domain is `1`. `ROS_DOMAIN_ID` controls ROS discovery separately. Set `input_source:=browser` (default) for web gamepad control. `input_source:=local` uses the existing pygame controller, and is required for `policy_mode:=position_control`.
+The model runs on CPU by default in hardware and simulation. Use `device:=cuda` to select GPU inference. The default hardware DDS domain is `0`; the simulation DDS domain is `1`. `ROS_DOMAIN_ID` controls ROS discovery separately. Set `input_source:=browser` (default) for web gamepad control. `input_source:=local` uses the existing pygame controller, and is required for `policy_mode:=position_control`.
 
 On hardware, set `cpu_affinity:=CPU_LIST` if the Jetson needs CPU pinning (for example, `cpu_affinity:=2-5`; choose CPUs available on that machine). This applies to the controller and existing DDS threads, as in the original script. Check `/diagnostics` for `control_rate_hz` (target 50), `control_max_step_ms`, `control_max_interval_ms`, and cumulative `step_overruns`. A high max step points to work inside the loop; a high interval with a short step points to scheduling delays. These hardware timing values update once per second.
 
@@ -133,6 +133,10 @@ Set `GO2_CONTROL_PROFILE=1` before launching hardware control to log five-second
 
 In ROS hardware mode, learned-motion telemetry is published by a worker thread. It keeps the latest pending sample if DDS publication falls behind; `motion_telemetry` measures the handoff rather than DDS publication time. Simulation and the standalone control script retain synchronous publication.
 
-Observation profiling includes total term updates, individual history assembly and final concatenation. `inference_roundtrip` measures model dispatch through the CPU output transfer; it includes any GPU completion wait at that transfer, without adding a synchronization. It excludes observation upload.
+Observation profiling includes total term updates and assembly. `inference_roundtrip` measures model dispatch through the CPU output transfer; it includes any GPU completion wait at that transfer, without adding a synchronization. It excludes observation upload.
+
+`CONTROL_EXECUTION` reports control-thread CPU time divided by wall time for active controller work and major stages. It shows the fifth percentile and median ratio, plus counts of samples over 20 ms and those slow samples with ratio below 0.5. Sleep is excluded from controller work. A low ratio indicates time spent waiting or descheduled; it does not by itself identify CPU contention and excludes CPU work by other threads.
+
+`CONTROL_OVERRUN_EXECUTION` compares ratio p5, median, p95, and counts below 0.5 for controller cycles above and within the configured cycle budget. It uses paired measurements from each cycle; an empty group reports `n=0`.
 
 CPU control data is separate from the model device: ROS and the legacy hardware launcher receive sensor tensors on CPU; commands, observations, history, safety and joint mapping run on CPU. `device:=cuda` selects GPU model execution only. Each step uploads the assembled observation and copies packed action/velocity outputs back to CPU. Profiling reports this completion/transfer cost as `output_transfer`; observation timing includes the input transfer. The existing history layout and initialization remain unchanged in this first optimization.

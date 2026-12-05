@@ -117,22 +117,15 @@ class ObservationManager:
         if self.robot_comm is None:
             raise ValueError("Robot communication instance not set. Call set_robot_comm first.")
 
-        profile = getattr(self.env, "control_profiler", None)
         current_obs_map = {}
         for obs_item in self.observation_cfg.observations:
             if required_names is not None and obs_item.name not in required_names:
                 continue
-            started = perf_counter() if profile else 0.0
             obs_part = obs_item.function(self.env, self.robot_comm, **obs_item.params).flatten()
-            if profile:
-                profile.record("obs_term/" + obs_item.name, perf_counter() - started)
             current_obs_map[obs_item.name] = obs_part
 
             if obs_item.use_history:
-                started = perf_counter() if profile else 0.0
                 self.history_buffers[obs_item.name].append(obs_part.detach().clone())
-                if profile:
-                    profile.record("obs_history_store/" + obs_item.name, perf_counter() - started)
 
             if self.debug:
                 print(f"Observation '{obs_item.name}': {obs_part.cpu().numpy()}")
@@ -166,9 +159,7 @@ class ObservationManager:
 
         layout_terms = self.observation_cfg.get_layout_terms(layout_name)
         history_parts = []
-        profile = getattr(self.env, "control_profiler", None)
         for obs_name in layout_terms:
-            started = perf_counter() if profile else 0.0
             obs_item = self.observations_by_name[obs_name]
             current_value = self.obs_map[obs_name]
             if obs_item.use_history:
@@ -176,13 +167,7 @@ class ObservationManager:
             else:
                 history_tensor = current_value.unsqueeze(0).repeat(effective_history_length, 1)
             history_parts.append(history_tensor)
-            if profile:
-                profile.record("obs_history_assemble/" + obs_name, perf_counter() - started)
-        started = perf_counter() if profile else 0.0
-        result = torch.cat(history_parts, dim=-1)
-        if profile:
-            profile.record("obs_history_concat", perf_counter() - started)
-        return result
+        return torch.cat(history_parts, dim=-1)
     
     def get_observation(self, layout_name: str | None = None, use_history: bool = False, history_length: int | None = None, extra_terms=None):
         """Construct observation by calling functions from observation config

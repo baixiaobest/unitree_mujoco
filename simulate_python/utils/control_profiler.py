@@ -5,14 +5,20 @@ from time import perf_counter
 
 
 class ControlProfiler:
-    def __init__(self, emit, interval=5.0):
+    def __init__(self, emit, interval=5.0, control_period=0.02):
         self.emit = emit
         self.interval = interval
+        self.control_period = control_period
         self.started = perf_counter()
         self.samples = {}
+        self.execution = {}
 
     def record(self, name, seconds):
         self.samples.setdefault(name, deque(maxlen=10000)).append(seconds)
+
+    def record_execution(self, name, wall, cpu):
+        if wall > 0:
+            self.execution.setdefault(name, deque(maxlen=10000)).append((wall, cpu))
 
     def report(self):
         now = perf_counter()
@@ -28,5 +34,32 @@ class ControlProfiler:
                 summary += f' over20ms={sum(value > .020 for value in values)}'
             parts.append(summary)
         self.emit('CONTROL_PROFILE window=%.2fs %s' % (duration, ' | '.join(parts)))
+        parts = []
+        for name, values in sorted(self.execution.items()):
+            ratios = sorted(cpu / wall for wall, cpu in values)
+            p5 = ratios[max(0, math.ceil(len(ratios) * .05) - 1)]
+            median = ratios[(len(ratios) - 1) // 2]
+            slow = [(wall, cpu) for wall, cpu in values if wall > .020]
+            low = sum(cpu / wall < .5 for wall, cpu in slow)
+            parts.append(f'{name}: n={len(values)} ratio_p5={p5:.3f} ratio_median={median:.3f} slow_over20ms={len(slow)} slow_ratio_below_0.5={low}')
+        if parts:
+            self.emit('CONTROL_EXECUTION window=%.2fs %s' % (duration, ' | '.join(parts)))
+        cycles = self.execution.get('controller_work', ())
+        if cycles:
+            groups = []
+            for label, selected in (
+                ('overrun', [(wall, cpu) for wall, cpu in cycles if wall > self.control_period]),
+                ('within_budget', [(wall, cpu) for wall, cpu in cycles if wall <= self.control_period]),
+            ):
+                ratios = sorted(cpu / wall for wall, cpu in selected)
+                if not ratios:
+                    groups.append(f'{label}: n=0')
+                    continue
+                def percentile(q):
+                    return ratios[max(0, math.ceil(len(ratios) * q) - 1)]
+                groups.append(f'{label}: n={len(ratios)} ratio_p5={percentile(.05):.3f} ratio_p50={percentile(.50):.3f} ratio_p95={percentile(.95):.3f} below_0.5={sum(ratio < .5 for ratio in ratios)}')
+            self.emit('CONTROL_OVERRUN_EXECUTION window=%.2fs budget_ms=%.3f %s' %
+                      (duration, self.control_period * 1000, ' | '.join(groups)))
         self.samples.clear()
+        self.execution.clear()
         self.started = now
