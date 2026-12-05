@@ -55,9 +55,19 @@ class ControlProfiler:
                 if not ratios:
                     groups.append(f'{label}: n=0')
                     continue
-                def percentile(q):
-                    return ratios[max(0, math.ceil(len(ratios) * q) - 1)]
-                groups.append(f'{label}: n={len(ratios)} ratio_p5={percentile(.05):.3f} ratio_p50={percentile(.50):.3f} ratio_p95={percentile(.95):.3f} below_0.5={sum(ratio < .5 for ratio in ratios)}')
+                def percentile(ordered, q):
+                    return ordered[max(0, math.ceil(len(ordered) * q) - 1)]
+                wall_times = sorted(wall for wall, _ in selected)
+                cpu_times = sorted(cpu for _, cpu in selected)
+                groups.append(
+                    f'{label}: n={len(ratios)} ratio_p5={percentile(ratios, .05):.3f} '
+                    f'ratio_p50={percentile(ratios, .50):.3f} ratio_p95={percentile(ratios, .95):.3f} '
+                    f'below_0.5={sum(ratio < .5 for ratio in ratios)} '
+                    f'wall_p50_ms={percentile(wall_times, .50)*1000:.3f} '
+                    f'wall_p95_ms={percentile(wall_times, .95)*1000:.3f} wall_max_ms={wall_times[-1]*1000:.3f} '
+                    f'cpu_p50_ms={percentile(cpu_times, .50)*1000:.3f} '
+                    f'cpu_p95_ms={percentile(cpu_times, .95)*1000:.3f} cpu_max_ms={cpu_times[-1]*1000:.3f}'
+                )
             self.emit('CONTROL_OVERRUN_EXECUTION window=%.2fs budget_ms=%.3f %s' %
                       (duration, self.control_period * 1000, ' | '.join(groups)))
         self.samples.clear()
