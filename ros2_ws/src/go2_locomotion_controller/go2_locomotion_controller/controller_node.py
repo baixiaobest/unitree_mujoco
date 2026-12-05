@@ -346,11 +346,11 @@ class ControllerNode(Node):
         while not self._stop.is_set():
             start = time.perf_counter()
             cpu_start = time.thread_time() if profile else 0.0
-            if previous_start is not None:
+            if profile and previous_start is not None:
                 window_max_interval = max(window_max_interval, start - previous_start)
-                if profile:
-                    profile.record("control_start_interval", start - previous_start)
-            previous_start = start
+                profile.record("control_start_interval", start - previous_start)
+            if profile:
+                previous_start = start
             self._process_request()
             age = self._low_state_age()
             if profile and age is not None:
@@ -383,9 +383,9 @@ class ControllerNode(Node):
             elapsed = time.perf_counter() - start
             if profile:
                 profile.record_execution("controller_work", elapsed, time.thread_time() - cpu_start)
-            self._step_overruns += elapsed > period
+                self._step_overruns += elapsed > period
+                window_max_step = max(window_max_step, elapsed)
             window_steps += 1
-            window_max_step = max(window_max_step, elapsed)
             if start - window_start >= 1.0:
                 duration = start - window_start
                 self._control_rate_hz = window_steps / duration
@@ -436,17 +436,20 @@ class ControllerNode(Node):
         _, _, joy_fresh = self.gamepad.snapshot()
         age = self._low_state_age()
         diagnostic.values = [KeyValue(key="inference_test", value=str(self._inference_test)),
-                             KeyValue(key="inference_ms", value=f"{getattr(self._env, 'inference_ms', 0.0):.2f}"),
                              KeyValue(key="low_state_fresh", value=str(self._state_fresh())),
                              KeyValue(key="low_state_age_ms", value="unknown" if age is None else f"{age * 1000.0:.1f}"),
-                             KeyValue(key="step_overruns", value=str(self._step_overruns)),
                              KeyValue(key="control_rate_hz", value=f"{self._control_rate_hz:.1f}"),
                              KeyValue(key="control_target_rate_hz", value=f"{self.config['rate']:.1f}"),
-                             KeyValue(key="control_max_step_ms", value=f"{self._control_max_step_ms:.1f}"),
-                             KeyValue(key="control_max_interval_ms", value=f"{self._control_max_interval_ms:.1f}"),
                              KeyValue(key="input_source", value=str(self.config["input_source"])),
                              KeyValue(key="browser_joy_fresh", value=str(joy_fresh)),
                              KeyValue(key="manual_input_active", value=str(joy_fresh))]
+        if self._env is not None and getattr(self._env, "control_profiler", None) is not None:
+            diagnostic.values.extend([
+                KeyValue(key="inference_ms", value=f"{getattr(self._env, 'inference_ms', 0.0):.2f}"),
+                KeyValue(key="step_overruns", value=str(self._step_overruns)),
+                KeyValue(key="control_max_step_ms", value=f"{self._control_max_step_ms:.1f}"),
+                KeyValue(key="control_max_interval_ms", value=f"{self._control_max_interval_ms:.1f}"),
+            ])
         if self._sim is not None:
             diagnostic.values.extend([
                 KeyValue(key="simulation_realtime_factor", value=f"{self._sim.realtime_factor:.2f}"),

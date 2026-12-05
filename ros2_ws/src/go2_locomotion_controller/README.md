@@ -38,7 +38,7 @@ ros2 launch go2_locomotion_controller controller.launch.py \
 
 The model runs on CPU by default in hardware and simulation. Use `device:=cuda` to select GPU inference. The default hardware DDS domain is `0`; the simulation DDS domain is `1`. `ROS_DOMAIN_ID` controls ROS discovery separately. Set `input_source:=browser` (default) for web gamepad control. `input_source:=local` uses the existing pygame controller, and is required for `policy_mode:=position_control`.
 
-On hardware, set `cpu_affinity:=CPU_LIST` if the Jetson needs CPU pinning (for example, `cpu_affinity:=2-5`; choose CPUs available on that machine). This applies to the controller and existing DDS threads, as in the original script. Check `/diagnostics` for `control_rate_hz` (target 50), `control_max_step_ms`, `control_max_interval_ms`, and cumulative `step_overruns`. A high max step points to work inside the loop; a high interval with a short step points to scheduling delays. These hardware timing values update once per second.
+On hardware, set `cpu_affinity:=CPU_LIST` if the Jetson needs CPU pinning (for example, `cpu_affinity:=2-5`; choose CPUs available on that machine). This applies to the controller and existing DDS threads, as in the original script. `/diagnostics` reports `control_rate_hz` (target 50), updated once per second. Set `GO2_CONTROL_PROFILE=1` to also report `control_max_step_ms`, `control_max_interval_ms`, cumulative `step_overruns`, and inference-test timing; these detailed measurements are disabled by default.
 
 To place the controller on cores 4–5 and the IMU bridge and web monitor on cores 0–3:
 

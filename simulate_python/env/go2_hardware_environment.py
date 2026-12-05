@@ -717,7 +717,7 @@ class GO2HardwareEnvironment(Go2Environment):
             profile.record_execution("observations", now - stage_start, thread_time() - stage_cpu)
             stage_start = now
 
-        inference_start = perf_counter()
+        inference_start = perf_counter() if profile else 0.0
         inference_cpu = thread_time() if profile else 0.0
         with torch.no_grad():
             estimated_base_lin_vel, estimated_base_ang_vel = self._estimate_base_velocities(obs_batched)
@@ -750,7 +750,7 @@ class GO2HardwareEnvironment(Go2Environment):
             profile.record("action_conversion", now - stage_start)
             stage_start = now
 
-        if testing:
+        if testing and profile:
             self.inference_ms = (perf_counter() - inference_start) * 1000.0
 
         # Send commands to the robot

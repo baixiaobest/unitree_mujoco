@@ -170,7 +170,7 @@ def test_inference_test_runs_policy_without_motor_output(env):
     env._robot_comm.send_position_commands.assert_called_once()
     assert env._robot_comm.motor_output_disabled is True
     assert env._estimated_odometry_publisher.publish.call_args.kwargs["transmit"] is False
-    assert env.inference_ms >= 0
+    assert not hasattr(env, 'inference_ms')  # No inference timer when profiling is disabled.
 
 
 def test_motion_message_prepared_without_transmitting():
