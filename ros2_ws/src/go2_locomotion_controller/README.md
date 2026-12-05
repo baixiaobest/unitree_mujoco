@@ -26,6 +26,14 @@ The launch defaults to the same TorchScript model as `simulate_python/scripts/co
 
 Set `GO2_DDS_INTERFACE` to select the Unitree DDS network interface, for example `export GO2_DDS_INTERFACE=eth0` on the Jetson. An explicit `dds_interface:=...` launch argument takes precedence. This setting applies to hardware and simulation launches.
 
+On the deployed Foxy Jetson, use its CycloneDDS overlay library before `/usr/local/lib` (put this after sourcing ROS and the overlay in `~/.bashrc`):
+
+```bash
+export LD_LIBRARY_PATH="$HOME/cyclonedds_ws/install/cyclonedds/lib:$LD_LIBRARY_PATH"
+```
+
+That Jetson also has a different `/usr/local/lib/libddsc.so.0` build whose Iceoryx write path crashes with the installed SDK Python binding. Import order does not fix it. This path setting is specific to that Jetson; laptop testing needs no change. Restart existing ROS processes from a new terminal after changing it.
+
 ```bash
 ros2 launch go2_locomotion_controller controller.launch.py \
   run_mode:=simulation device:=cpu \
