@@ -130,7 +130,7 @@ The original PyQt monitor remains in `simulate_python/scripts/status_monitor.py`
 
 ### Inference test (hardware)
 
-Enable only while the hardware is laid down. It runs the policy without sending motor commands; posture requests are blocked. Disable returns to laid-down idle. Stale state stops the test and keeps output inhibited until restart. Simulation does not support this test.
+Use this hardware-only test while the robot is laid down. It runs command and observation updates, policy inference, and action conversion with motor and odometry output disabled. Posture requests are blocked; disable returns to idle. Stale state stops the test and keeps motor output inhibited until restart.
 
 Use the monitor's **Controller** tab or call:
 
@@ -139,24 +139,4 @@ ros2 service call /go2/inference_test_enable std_srvs/srv/Trigger '{}'
 ros2 service call /go2/inference_test_disable std_srvs/srv/Trigger '{}'
 ```
 
-Monitor telemetry processing defaults to 20 Hz per topic. Set `GO2_MONITOR_TELEMETRY_HZ=10` before starting the web server to use 10 Hz (allowed range: 1–60). The monitor keeps the latest received sample; ROS topic publishers keep their original rates. Browser snapshots remain at 10 Hz.
-
-The IMU bridge publishes `/go2/monitor/imu` at up to 20 Hz for the web monitor, alongside the full-rate `/imu/data_raw`. Configure the bridge through `monitor_imu_rate:=20` and `monitor_imu_topic:=/go2/monitor/imu` in the controller launch. Set `GO2_MONITOR_IMU_TOPIC` on the web server to match a custom topic. An empty bridge topic disables the monitor stream; the monitor will show IMU as stale if the bridge is not running.
-
-IMU clock mapping collects offsets at up to 100 Hz and refreshes the cached fifth percentile at up to 10 Hz over a five-second window. Every IMU message still uses its own robot tick. Startup, robot restart and host-clock rollback force an immediate estimate; published timestamps remain nondecreasing. Enable `GO2_IMU_PROFILE=1` when launching to compare timestamp cost before and after this change.
-
-When lay-down is rejected because the robot is moving, the monitor asks for confirmation. Confirming calls `/go2/lay_down_override` (`std_srvs/srv/Trigger`), which bypasses the stationary check only. Inference-test, fault, stale-state and transition restrictions still apply. This executes the existing lay-down trajectory; it is not an immediate motor stop and does not interrupt an already running posture transition.
-
-Inference testing executes command updates, observations, inference, action conversion, motor packet construction and CRC, motion-message preparation, and configured logging. Motor packets are inhibited only at the final DDS write. Learned-motion packets are also not transmitted, preventing test predictions from producing false odometry. Command observations remain neutral during testing. Actual DDS transmission costs and moving-state inputs are not represented.
-
-Set `GO2_CONTROL_PROFILE=1` before launching hardware control to log five-second stage summaries (count, average, p95, maximum). During steady walking, compare `control_start_interval`, `motor_send_interval`, and `low_state_age` with `controller_work`; interval and work summaries also count samples over 20 ms. Motor intervals include actual DDS writes only, so posture commands and LowState hold commands also appear. `CONTROL_PROFILE` includes command handling, observations, inference dispatch, action conversion, motor packet preparation/publication, motion telemetry, logging, controller work and sleep/wake delay. Timings are wall time, include scheduling effects, and nested totals must not be added together. Profiling adds no CUDA synchronization; asynchronous GPU work can be charged to a later CPU synchronization point. Compare steady walking windows separately from idle and posture transitions.
-
-In ROS hardware mode, learned-motion telemetry is published by a worker thread. It keeps the latest pending sample if DDS publication falls behind; `motion_telemetry` measures the handoff rather than DDS publication time. Simulation and the standalone control script retain synchronous publication.
-
-Observation profiling includes total term updates and assembly. `inference_roundtrip` measures model dispatch through the CPU output transfer; it includes any GPU completion wait at that transfer, without adding a synchronization. It excludes observation upload.
-
-`CONTROL_EXECUTION` reports control-thread CPU time divided by wall time for active controller work and major stages. It shows the fifth percentile and median ratio, plus counts of samples over 20 ms and those slow samples with ratio below 0.5. Sleep is excluded from controller work. A low ratio indicates time spent waiting or descheduled; it does not by itself identify CPU contention and excludes CPU work by other threads.
-
-`CONTROL_OVERRUN_EXECUTION` compares ratio p5, median, p95, and counts below 0.5 for controller cycles above and within the configured cycle budget. Each group also reports median, p95 and maximum wall time and control-thread CPU time in milliseconds. It uses paired measurements from each cycle; an empty group reports `n=0`. Percentiles of different measurements can refer to different cycles.
-
-CPU control data is separate from the model device: ROS and the legacy hardware launcher receive sensor tensors on CPU; commands, observations, history, safety and joint mapping run on CPU. `device:=cuda` selects GPU model execution only. Each step uploads the assembled observation and copies packed action/velocity outputs back to CPU. Profiling reports this completion/transfer cost as `output_transfer`; observation timing includes the input transfer. The existing history layout and initialization remain unchanged in this first optimization.
+For timing diagnostics, launch with `GO2_CONTROL_PROFILE=1`. The controller reports five-second stage timings and CPU-to-wall ratios, including separate overrun and within-budget summaries. Compare steady walking windows; profiling does not synchronize CUDA, so GPU completion may be reflected in a later transfer measurement. Profiling is off by default. Inference test does not measure DDS motor-write time or moving-state inputs.
