@@ -5,6 +5,15 @@ from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 from pathlib import Path
 import os
+import re
+
+
+def _affinity_prefix(value):
+    if not value:
+        return None
+    if not re.fullmatch(r"[0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*", value):
+        raise ValueError("imu_cpu_affinity must be a CPU list such as 0-3 or 0,2-3")
+    return f"taskset -c {value}"
 
 
 MODEL_RELATIVE_PATH = Path("logs/rsl_rl/ObstacleAvoidance/Locomotion/locomotion_velocity_estimator_jit.pt")
@@ -44,7 +53,7 @@ def _nodes(context):
         Node(package="go2_locomotion_controller", executable="controller", name="go2_locomotion_controller",
              output="screen", parameters=[parameters], sigterm_timeout="120", sigkill_timeout="130"),
         Node(package="go2_dds_ros2_bridge", executable="imu_bridge", name="go2_imu_bridge",
-             output="screen", arguments=["--run-mode", mode, "--dds-domain-id", domain,
+             output="screen", prefix=_affinity_prefix(value("imu_cpu_affinity")), arguments=["--run-mode", mode, "--dds-domain-id", domain,
                                           "--dds-interface", interface, "--ros-topic", "/imu/data_raw",
                                           "--joint-states-topic", "/joint_states",
                                           "--monitor-imu-topic", value("monitor_imu_topic"),
@@ -58,7 +67,7 @@ def generate_launch_description():
         "device": "", "rate": "50", "kp": "30", "kd": "0.5",
         "dds_domain_id": "", "dds_interface": "", "logging": "false",
         "log_dir": str(Path.home() / ".local/share/go2_control/logs"),
-        "cpu_affinity": "", "sim_scene_path": "",
+        "cpu_affinity": "", "imu_cpu_affinity": "", "sim_scene_path": "",
         "input_source": "browser", "monitor_imu_topic": "/go2/monitor/imu", "monitor_imu_rate": "20",
     }
     return LaunchDescription([DeclareLaunchArgument(name, default_value=default)

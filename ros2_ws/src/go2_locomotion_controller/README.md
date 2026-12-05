@@ -40,6 +40,15 @@ The model runs on CPU by default in hardware and simulation. Use `device:=cuda` 
 
 On hardware, set `cpu_affinity:=CPU_LIST` if the Jetson needs CPU pinning (for example, `cpu_affinity:=2-5`; choose CPUs available on that machine). This applies to the controller and existing DDS threads, as in the original script. Check `/diagnostics` for `control_rate_hz` (target 50), `control_max_step_ms`, `control_max_interval_ms`, and cumulative `step_overruns`. A high max step points to work inside the loop; a high interval with a short step points to scheduling delays. These hardware timing values update once per second.
 
+To place the controller on cores 4–5 and the IMU bridge and web monitor on cores 0–3:
+
+```bash
+ros2 launch go2_locomotion_controller controller.launch.py cpu_affinity:=4-5 imu_cpu_affinity:=0-3
+ros2 launch go2_status_web monitor.launch.py cpu_affinity:=0-3
+```
+
+The launch files use `taskset` for the bridge and monitor; install it with the system `util-linux` package if needed. Empty affinity arguments leave the process affinity unchanged. These settings do not reserve cores from other processes or kernel work.
+
 In simulation mode, MuJoCo physics advances at its configured 5 ms timestep, simulated DDS state publishes at 100 Hz, and the policy runs at `rate` (50 Hz by default). The loop targets real time. The Controller tab shows the measured simulation speed; a laptop can still run slower if physics, rendering, DDS, and policy inference exceed the available CPU time.
 
 Headless posture commands:
