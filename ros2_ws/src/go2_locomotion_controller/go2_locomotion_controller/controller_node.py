@@ -37,7 +37,7 @@ class ControllerNode(Node):
         super().__init__("go2_locomotion_controller")
         defaults = {
             "run_mode": "hardware", "model_path": "", "policy_mode": "velocity_control",
-            "device": "cpu", "rate": 50.0, "kp": 30.0, "kd": 0.5,
+            "device": "cuda", "rate": 50.0, "kp": 30.0, "kd": 0.5,
             "dds_domain_id": 0, "dds_interface": "enp108s0", "logging": False,
             "log_dir": str(Path.home() / ".local/share/go2_control/logs"),
             "cpu_affinity": "", "sim_scene_path": "",

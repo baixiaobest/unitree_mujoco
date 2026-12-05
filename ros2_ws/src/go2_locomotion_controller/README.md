@@ -44,9 +44,11 @@ ros2 launch go2_locomotion_controller controller.launch.py \
   dds_interface:=YOUR_ROBOT_NETWORK_INTERFACE
 ```
 
-The model runs on CPU by default in hardware and simulation. Use `device:=cuda` to select GPU inference. The default hardware DDS domain is `0`; the simulation DDS domain is `1`. `ROS_DOMAIN_ID` controls ROS discovery separately. Set `input_source:=browser` (default) for web gamepad control. `input_source:=local` uses the existing pygame controller, and is required for `policy_mode:=position_control`.
+Hardware locomotion defaults to GPU inference; simulation defaults to CPU. Override with `device:=cpu` or `device:=cuda`. Observation and command construction stay on CPU; only assembled observations and policy inputs transfer to the GPU, and policy outputs return to CPU. The default hardware DDS domain is `0`; the simulation DDS domain is `1`. `ROS_DOMAIN_ID` controls ROS discovery separately. Set `input_source:=browser` (default) for web gamepad control. `input_source:=local` uses the existing pygame controller, and is required for `policy_mode:=position_control`.
 
 On hardware, set `cpu_affinity:=CPU_LIST` if the Jetson needs CPU pinning (for example, `cpu_affinity:=2-5`; choose CPUs available on that machine). This applies to the controller and existing DDS threads, as in the original script. `/diagnostics` reports `control_rate_hz` (target 50), updated once per second. Set `GO2_CONTROL_PROFILE=1` to also report `control_max_step_ms`, `control_max_interval_ms`, cumulative `step_overruns`, and inference-test timing; these detailed measurements are disabled by default.
+
+Choose affinity from the Jetson's available CPUs (`nproc` and `lscpu -e`), then keep the controller's control and DDS threads on a small set of cores and move the monitor and IMU bridge to other cores. Start with this example on a six-core Jetson, then inspect `/diagnostics` and the Controller tab while walking; adjust if the 50 Hz rate drops or overruns increase. Affinity narrows where a process can run, it does not reserve those cores.
 
 To place the controller on cores 4–5 and the IMU bridge and web monitor on cores 0–3:
 
