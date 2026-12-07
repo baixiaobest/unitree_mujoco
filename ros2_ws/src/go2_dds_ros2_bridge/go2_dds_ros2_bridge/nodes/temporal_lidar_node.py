@@ -8,7 +8,7 @@ from go2_dds_ros2_bridge.argparse_compat import BooleanOptionalAction
 import math
 import sys
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import time_ns
 
 import numpy as np
@@ -50,6 +50,8 @@ from go2_dds_ros2_bridge.temporal_lidar_processing import (
     upsample_polar_bins,
 )
 from go2_dds_ros2_bridge.tf_utils import DEFAULT_LIDAR_TF_XYZ, rotation_matrix_from_quaternion_xyzw
+from go2_dds_ros2_bridge.temporal_lidar_profile import TemporalProfile
+
 from go2_dds_ros2_bridge.pose_prediction import (
     propagate_base_pose, newest_sample_at, claim_pair_once, bounded_prediction_seconds,
 )
@@ -231,6 +233,8 @@ class PendingCloud:
     message: PointCloud2
     stamp: Time
     received_ns: int
+    decoded: object = field(default=None, compare=False)
+    decode_error: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -253,6 +257,20 @@ class TemporalLidarNode(Node):
             or self._config.min_points_per_coverage_ray <= 0
         ):
             raise ValueError("Invalid coverage range or point threshold in ROS parameters")
+        self._profile = TemporalProfile()
+        if self._profile.enabled:
+            for method, stage in (("_lookup_transform", "tf_checks"),
+                                  ("_publish_cbf_scan", "cbf_output"),
+                                  ("_publish_debug_clouds", "debug_output")):
+                setattr(self, method, self._profile.wrap(stage, getattr(self, method)))
+            self._deskew = self._profile.wrap("deskew", deskew_points_to_reference_base)
+            self._reduce = self._profile.wrap("reduction", self._reduce_pair)
+            self._project_history = self._profile.wrap("history_projection", project_history_to_polar_bins)
+            self._decode_message = self._profile.wrap("decoding", self._decode_message)
+        else:
+            self._deskew = deskew_points_to_reference_base
+            self._reduce = self._reduce_pair
+            self._project_history = project_history_to_polar_bins
         self._tf_buffer = Buffer(cache_time=Duration(seconds=10.0))
         self._tf_listener = TransformListener(self._tf_buffer, self)
         self._history = CompletedScanHistory(HISTORY_FRAMES)
@@ -348,6 +366,9 @@ class TemporalLidarNode(Node):
             self._gyro_samples.append((stamp, values))
 
     def _publish_prediction_diagnostics(self) -> None:
+        report = self._profile.report()
+        if report:
+            self.get_logger().info(report)
         for stamp_ns, (predicted_position, predicted_rotation) in list(self._predicted_base_poses.items()):
             try:
                 actual = self._tf_buffer.lookup_transform(
@@ -443,6 +464,7 @@ class TemporalLidarNode(Node):
                     predicted = self._predicted_transform(source_frame, stamp)
                     if predicted is not None:
                         return predicted
+                self._profile.count("tf_retries")
                 self._warn_throttled(
                     "Missing timestamped transform %s <- %s: exact lookup: %s; %.0f-us bounded lookback: %s"
                     % (
@@ -470,10 +492,12 @@ class TemporalLidarNode(Node):
             return
         if len(self._pending_clouds) >= self._config.max_pending_clouds:
             self._pending_clouds.popleft()
+            self._profile.count("queue_drops")
             self._warn_throttled(
                 "Pending corrected-raw-cloud queue is full; dropping its oldest cloud and restarting pair assembly.",
                 gap=True,
             )
+        self._profile.count("clouds")
         self._pending_clouds.append(
             PendingCloud(message=cloud_msg, stamp=stamp, received_ns=self.get_clock().now().nanoseconds)
         )
@@ -497,6 +521,7 @@ class TemporalLidarNode(Node):
             tolerance_s=self._config.intercloud_tolerance_s,
         ):
             self._pending_clouds.popleft()
+            self._profile.count("pair_gaps")
             self._warn_throttled(
                 "Corrected-raw-cloud interval %.3fs is not %.3f±%.3fs; keeping the newer cloud as the next pair start."
                 % (interval_s, self._config.raw_cloud_period_s, self._config.intercloud_tolerance_s),
@@ -510,6 +535,7 @@ class TemporalLidarNode(Node):
         except ValueError as error:
             self._pending_clouds.popleft()
             self._pending_clouds.popleft()
+            self._profile.count("malformed_pairs")
             self._warn_throttled("Dropping malformed rolling-cloud pair: %s" % error, gap=True)
             return
 
@@ -525,6 +551,7 @@ class TemporalLidarNode(Node):
                 return
             self._pending_clouds.popleft()
             self._pending_clouds.popleft()
+            self._profile.count("tf_drops")
             self._warn_throttled(
                 "Dropping rolling-cloud pair after waiting %.3fs for deskew transforms." % wait_s,
                 gap=True,
@@ -532,6 +559,7 @@ class TemporalLidarNode(Node):
             return
         self._pending_clouds.popleft()
         self._pending_clouds.popleft()
+        self._profile.count("completed_pairs")
         self._history.push(completed)
         if claim_pair_once(self._cbf_published_pairs, pair_key):
             self._publish_cbf_scan(completed)
@@ -565,6 +593,7 @@ class TemporalLidarNode(Node):
                 published = self._publish_cbf_scan(completed)
                 if published and self._pair_used_prediction:
                     self._prediction_count += 1
+                    self._profile.count("predicted_pairs")
         if len(self._cbf_published_pairs) > 512:
             active = {(cloud.stamp.nanoseconds, pending[i + 1].stamp.nanoseconds)
                       for i, cloud in enumerate(pending[:-1])}
@@ -576,6 +605,19 @@ class TemporalLidarNode(Node):
                                          if key in active}
 
     def _decode_rolling_cloud(self, pending: PendingCloud) -> DecodedRollingCloud:
+        if pending.decode_error:
+            raise ValueError(pending.decode_error)
+        if pending.decoded is None:
+            try:
+                object.__setattr__(pending, "decoded", self._decode_message(pending))
+                self._profile.count("decoded_clouds")
+                self._profile.count("points", len(pending.decoded.points_lidar_m))
+            except ValueError as error:
+                object.__setattr__(pending, "decode_error", str(error))
+                raise
+        return pending.decoded
+
+    def _decode_message(self, pending: PendingCloud) -> DecodedRollingCloud:
         points, offsets, time_field = extract_xyz_time_points(
             pending.message, time_field_name=self._config.point_time_field
         )
@@ -615,7 +657,7 @@ class TemporalLidarNode(Node):
             start_translation, start_rotation = start
             end_translation, end_rotation = end
             deskewed_clouds.append(
-                deskew_points_to_reference_base(
+                self._deskew(
                     cloud.points_lidar_m,
                     cloud.time_offsets_s,
                     start_translation_w_m=start_translation,
@@ -627,6 +669,11 @@ class TemporalLidarNode(Node):
                 )
             )
         points_reference = np.concatenate(deskewed_clouds, axis=0)
+        return self._reduce(points_reference, reference_rotation, reference_translation,
+                            min(first.start_stamp_ns, second.start_stamp_ns), second.end_stamp_ns)
+
+    def _reduce_pair(self, points_reference, reference_rotation, reference_translation,
+                     scan_start_ns, stamp_ns):
         coverage = front_capture_coverage_mask(
             points_reference,
             capture_rays=self._config.capture_rays,
@@ -660,12 +707,12 @@ class TemporalLidarNode(Node):
             dtype=np.float64,
         )
         return CompletedScan(
-            stamp_ns=second.end_stamp_ns,
+            stamp_ns=stamp_ns,
             endpoints_xyz_m=capture_endpoints_world,
             ray_states=ray_states,
             endpoints_base_m=capture_endpoints_reference,
             static_points_base_m=points_reference[static_height_and_range],
-            scan_start_ns=min(first.start_stamp_ns, second.start_stamp_ns),
+            scan_start_ns=scan_start_ns,
         )
 
     def _publish_cbf_scan(self, completed: CompletedScan) -> bool:
@@ -798,50 +845,60 @@ class TemporalLidarNode(Node):
     ) -> None:
         if not self._debug_frame_publishers:
             return
+        all_needed = self._debug_all_publisher is not None and self._debug_all_publisher.get_subscription_count() > 0
+        full_needed = self._debug_full_360_publisher is not None and self._debug_full_360_publisher.get_subscription_count() > 0
+        invalid_needed = (self._debug_frame_0_with_invalid_publisher is not None
+                          and self._debug_frame_0_with_invalid_publisher.get_subscription_count() > 0)
+        if not (all_needed or full_needed or invalid_needed
+                or any(p.get_subscription_count() for p in self._debug_frame_publishers)):
+            return
         frame_points: list[np.ndarray] = []
         frame_ids: list[np.ndarray] = []
         full_points: list[np.ndarray] = []
         full_ids: list[np.ndarray] = []
         for frame_index, publisher in enumerate(self._debug_frame_publishers):
-            front_points = polar_bins_to_base_points(
-                world_distances[frame_index, front_indices], world_validity[frame_index, front_indices],
-                current_yaw_rad=current_yaw, max_distance_m=self._config.max_range_m,
-                bin_indices=front_indices, world_bins=WORLD_BINS,
-            )
-            frame_id = np.full(front_points.shape[0], frame_index, dtype=np.uint8)
-            publisher.publish(self._build_debug_cloud(stamp=stamp, points_xyz_m=front_points, frame_indices=frame_id))
-            if frame_index == 0 and self._debug_frame_0_with_invalid_publisher is not None:
-                frame_distances = world_distances[0, front_indices]
-                frame_validity = world_validity[0, front_indices]
-                all_bin_points = polar_bins_to_base_points(
-                    frame_distances, np.ones_like(frame_validity),
+            if all_needed or publisher.get_subscription_count() or (frame_index == 0 and invalid_needed):
+                front_points = polar_bins_to_base_points(
+                    world_distances[frame_index, front_indices], world_validity[frame_index, front_indices],
                     current_yaw_rad=current_yaw, max_distance_m=self._config.max_range_m,
                     bin_indices=front_indices, world_bins=WORLD_BINS,
                 )
-                colors = np.where(frame_validity > 0, FRAME_COLORS_RGB[0], INVALID_BIN_COLOR_RGB)
-                self._debug_frame_0_with_invalid_publisher.publish(
-                    self._build_debug_cloud(
-                        stamp=stamp, points_xyz_m=all_bin_points,
-                        frame_indices=np.zeros(FOV_BINS, dtype=np.uint8), point_colors_rgb=colors,
+                frame_id = np.full(front_points.shape[0], frame_index, dtype=np.uint8)
+                if publisher.get_subscription_count():
+                    publisher.publish(self._build_debug_cloud(stamp=stamp, points_xyz_m=front_points, frame_indices=frame_id))
+                if frame_index == 0 and invalid_needed:
+                    frame_distances = world_distances[0, front_indices]
+                    frame_validity = world_validity[0, front_indices]
+                    all_bin_points = polar_bins_to_base_points(
+                        frame_distances, np.ones_like(frame_validity),
+                        current_yaw_rad=current_yaw, max_distance_m=self._config.max_range_m,
+                        bin_indices=front_indices, world_bins=WORLD_BINS,
                     )
+                    colors = np.where(frame_validity > 0, FRAME_COLORS_RGB[0], INVALID_BIN_COLOR_RGB)
+                    self._debug_frame_0_with_invalid_publisher.publish(
+                        self._build_debug_cloud(
+                            stamp=stamp, points_xyz_m=all_bin_points,
+                            frame_indices=np.zeros(FOV_BINS, dtype=np.uint8), point_colors_rgb=colors,
+                        )
+                    )
+                frame_points.append(front_points)
+                frame_ids.append(frame_id)
+
+            if full_needed:
+                all_points = polar_bins_to_base_points(
+                    world_distances[frame_index], world_validity[frame_index], current_yaw_rad=current_yaw,
+                    max_distance_m=self._config.max_range_m, world_bins=WORLD_BINS,
                 )
-            frame_points.append(front_points)
-            frame_ids.append(frame_id)
+                full_points.append(all_points)
+                full_ids.append(np.full(all_points.shape[0], frame_index, dtype=np.uint8))
 
-            all_points = polar_bins_to_base_points(
-                world_distances[frame_index], world_validity[frame_index], current_yaw_rad=current_yaw,
-                max_distance_m=self._config.max_range_m, world_bins=WORLD_BINS,
-            )
-            full_points.append(all_points)
-            full_ids.append(np.full(all_points.shape[0], frame_index, dtype=np.uint8))
-
-        if self._debug_all_publisher is not None:
+        if all_needed:
             all_front = np.concatenate(frame_points, axis=0) if frame_points else np.empty((0, 3), dtype=np.float32)
             all_front_ids = np.concatenate(frame_ids) if frame_ids else np.empty(0, dtype=np.uint8)
             self._debug_all_publisher.publish(
                 self._build_debug_cloud(stamp=stamp, points_xyz_m=all_front, frame_indices=all_front_ids)
             )
-        if self._debug_full_360_publisher is not None:
+        if full_needed:
             all_360 = np.concatenate(full_points, axis=0) if full_points else np.empty((0, 3), dtype=np.float32)
             all_360_ids = np.concatenate(full_ids) if full_ids else np.empty(0, dtype=np.uint8)
             self._debug_full_360_publisher.publish(
@@ -872,7 +929,7 @@ class TemporalLidarNode(Node):
         if pose is None:
             return
         current_xy, current_yaw, pose_stamp = pose
-        coarse_world_distances, coarse_world_validity = project_history_to_polar_bins(
+        coarse_world_distances, coarse_world_validity = self._project_history(
             self._history.newest_first(), current_xy_m=current_xy,
             max_distance_m=self._config.max_range_m,
             world_bins=self._config.world_bins,

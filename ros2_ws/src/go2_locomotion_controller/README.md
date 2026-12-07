@@ -154,8 +154,8 @@ For timing diagnostics, launch with `GO2_CONTROL_PROFILE=1`. The controller repo
 ### Bridge backend
 
 Launch with `backend:=python` (default) or `backend:=cpp`. This selects the shared
-IMU bridge and, in Fast LIO launches, the clock-offset bridge. Build
-both C++ bridges in `go2_dds_ros2_bridge` for Fast LIO.
+IMU bridge and, in Fast LIO launches, the clock-offset and temporal LiDAR nodes.
+All native backends are built inside `go2_dds_ros2_bridge`.
 Both locomotion and Fast LIO launches must select the
 same backend and bridge affinity. Stop both launches before changing backend.
 For C++ build dependencies, validation, and CPU comparison commands, see

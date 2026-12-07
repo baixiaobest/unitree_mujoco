@@ -53,7 +53,32 @@ if(GO2_BUILD_CPP_BRIDGES)
       target_include_directories(test_cpp_clock_core PRIVATE cpp/clock/include)
     endif()
   else()
-    message(WARNING "unitree_sdk2 not found: C++ bridge backends will not be built")
+    message(WARNING "unitree_sdk2 not found: native IMU/clock backends will not be built")
+  endif()
+endif()
+
+# Temporal lidar uses ROS messages/TF only, independent of the Unitree DDS SDK.
+if(GO2_BUILD_CPP_BRIDGES)
+  find_package(rclcpp REQUIRED)
+  find_package(sensor_msgs REQUIRED)
+  find_package(geometry_msgs REQUIRED)
+  find_package(diagnostic_msgs REQUIRED)
+  find_package(tf2_ros REQUIRED)
+  find_package(Eigen3 REQUIRED)
+  add_executable(temporal_lidar_cpp cpp/temporal_lidar/src/temporal_lidar.cpp)
+  target_compile_features(temporal_lidar_cpp PRIVATE cxx_std_17)
+  target_include_directories(temporal_lidar_cpp PRIVATE cpp/temporal_lidar/include)
+  target_link_libraries(temporal_lidar_cpp Eigen3::Eigen)
+  ament_target_dependencies(temporal_lidar_cpp rclcpp sensor_msgs geometry_msgs diagnostic_msgs tf2_ros go2_dds_ros2_bridge_msgs)
+  target_compile_options(temporal_lidar_cpp PRIVATE -Wall -Wextra -ffp-contract=off)
+  install(TARGETS temporal_lidar_cpp DESTINATION lib/${PROJECT_NAME})
+  if(BUILD_TESTING)
+    find_package(ament_cmake_gtest REQUIRED)
+    ament_add_gtest(test_cpp_temporal_core cpp/temporal_lidar/test/test_core.cpp)
+    target_include_directories(test_cpp_temporal_core PRIVATE cpp/temporal_lidar/include)
+    target_link_libraries(test_cpp_temporal_core Eigen3::Eigen)
+    target_compile_features(test_cpp_temporal_core PRIVATE cxx_std_17)
+    ament_target_dependencies(test_cpp_temporal_core sensor_msgs)
   endif()
 endif()
 
@@ -165,6 +190,14 @@ install(
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
+  if(GO2_BUILD_CPP_BRIDGES)
+    ament_add_pytest_test(test_cpp_temporal_ros test/test_cpp_temporal_ros.py
+      ENV ROS_DOMAIN_ID=189 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 120)
+  endif()
+  ament_add_pytest_test(test_temporal_runtime test/test_temporal_runtime.py
+    ENV PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 30)
+  ament_add_pytest_test(test_cpp_temporal_parity test/test_cpp_temporal_parity.py
+    ENV PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 60)
   ament_add_pytest_test(test_cpp_clock_parity test/test_cpp_clock_parity.py
     ENV PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 60)
   ament_add_pytest_test(test_cpp_imu_parity test/test_cpp_imu_parity.py

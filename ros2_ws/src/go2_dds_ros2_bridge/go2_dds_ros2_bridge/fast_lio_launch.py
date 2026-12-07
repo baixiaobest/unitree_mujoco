@@ -161,7 +161,7 @@ def _make_runtime_nodes(context, mode: str):
                 }], remappings=[("/pointcloud2", cloud_topic)])] if localization or checkpoint_mapping else []),
         AffinityNode(
             package="go2_dds_ros2_bridge",
-            executable="temporal_lidar",
+            executable="temporal_lidar_cpp" if backend == "cpp" else "temporal_lidar",
             name="temporal_lidar",
             output="screen",
             parameters=[_node_parameters(temporal_lidar_config, "temporal_lidar",

@@ -168,9 +168,16 @@ legacy bridges are not coordinated. A live but hung bridge is not auto-restarted
 ### Bridge backend
 
 Launch with `backend:=python` (default) or `backend:=cpp`. This selects the shared
-IMU bridge and, in Fast LIO launches, the clock-offset bridge. Build
-both C++ bridges in `go2_dds_ros2_bridge` for Fast LIO.
+IMU bridge and, in Fast LIO launches, the clock-offset and temporal LiDAR nodes.
+All native backends are built inside `go2_dds_ros2_bridge`.
 Both locomotion and Fast LIO launches must select the
 same backend and bridge affinity. Stop both launches before changing backend.
 For C++ build dependencies, validation, and CPU comparison commands, see
 [the C++ bridge guide](../go2_dds_ros2_bridge/cpp/imu/README.md).
+
+### Temporal LiDAR backends and profiling
+
+`backend:=cpp` selects `temporal_lidar_cpp`; Python remains the default.
+Both use `config/temporal_lidar.yaml` and the same topics/messages. The native
+node uses the Fast LIO launch's `cpu_affinity`. See the
+[native temporal LiDAR guide](cpp/temporal_lidar/README.md) for tests and profiling.
