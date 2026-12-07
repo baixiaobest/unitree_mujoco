@@ -21,7 +21,9 @@ def affinity_prefix(value):
 
 
 def shared_imu_node(runtime_arguments, mode, config='', affinity='', topic='/imu/data_fastlio',
-                    monitor_topic='/go2/monitor/imu', monitor_rate='20'):
+                    monitor_topic='/go2/monitor/imu', monitor_rate='20', backend='python'):
+    if backend not in ('python', 'cpp'):
+        raise ValueError('backend must be python or cpp')
     from ament_index_python.packages import get_package_share_directory
     from launch_ros.actions import Node
     share = Path(get_package_share_directory('go2_dds_ros2_bridge'))
@@ -29,7 +31,7 @@ def shared_imu_node(runtime_arguments, mode, config='', affinity='', topic='/imu
     affinity_prefix(affinity)
     return Node(package='go2_dds_ros2_bridge', executable='imu_bridge_supervisor',
                 name='go2_imu_supervisor', output='screen', arguments=[
-                    '--affinity', affinity, '--', *runtime_arguments,
+                    '--backend', backend, '--affinity', affinity, '--', *runtime_arguments,
                     '--ros-topic', topic, '--raw-ros-topic', '/imu/data_raw',
                     '--frame-id', 'body', '--config-file', config,
                     '--joint-states-topic', '/joint_states',

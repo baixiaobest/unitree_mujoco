@@ -14,12 +14,12 @@ import tempfile
 import time
 
 
-def fingerprint(arguments, affinity):
+def fingerprint(arguments, affinity, backend="python"):
     args = list(arguments)
     if '--config-file' in args:
         i = args.index('--config-file') + 1
         args[i] = hashlib.sha256(Path(args[i]).read_bytes()).hexdigest()
-    return json.dumps([args, affinity], sort_keys=True)
+    return json.dumps([args, affinity, backend], sort_keys=True)
 
 
 def supervise(command, identity, directory):
@@ -48,7 +48,7 @@ def supervise(command, identity, directory):
                 except BlockingIOError:
                     owner.seek(0)
                     if owner.read() != identity:
-                        raise RuntimeError('Shared IMU configuration conflict: use matching DDS, topics, calibration and affinity')
+                        raise RuntimeError('Shared IMU configuration conflict: use matching DDS, topics, calibration, affinity and backend')
             finally:
                 fcntl.flock(guard, fcntl.LOCK_UN)
             if active:
@@ -93,6 +93,7 @@ def main():
     # launch_ros appends ROS remappings; they apply to the worker, not this process.
     parser = argparse.ArgumentParser()
     parser.add_argument('--affinity', default='')
+    parser.add_argument('--backend', choices=('python', 'cpp'), default='python')
     options, rest = parser.parse_known_args()
     arguments = rest[1:] if rest and rest[0] == '--' else rest
     if '--ros-args' in arguments:
@@ -100,10 +101,14 @@ def main():
     from ament_index_python.packages import get_package_prefix
     from go2_dds_ros2_bridge.shared_imu import affinity_prefix
     prefix = affinity_prefix(options.affinity)
-    command = ([*prefix.split()] if prefix else []) + [str(Path(get_package_prefix('go2_dds_ros2_bridge')) / 'lib/go2_dds_ros2_bridge/imu_bridge'), *arguments]
+    package = 'go2_imu_bridge_cpp' if options.backend == 'cpp' else 'go2_dds_ros2_bridge'
+    executable = Path(get_package_prefix(package)) / 'lib' / package / 'imu_bridge'
+    if not executable.is_file():
+        raise RuntimeError('IMU backend executable is missing: %s; build %s first' % (executable, package))
+    command = ([*prefix.split()] if prefix else []) + [str(executable), *arguments]
     domain = int(os.environ.get('ROS_DOMAIN_ID', '0'))
     directory = Path(tempfile.gettempdir()) / ('go2-imu-%s-%s' % (os.getuid(), domain))
-    supervise(command, fingerprint(arguments, prefix), directory)
+    supervise(command, fingerprint(arguments, prefix, options.backend), directory)
 
 
 if __name__ == '__main__':

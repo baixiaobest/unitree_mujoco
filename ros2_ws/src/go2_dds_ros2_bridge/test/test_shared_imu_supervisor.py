@@ -82,3 +82,28 @@ def test_affinity_validation():
     for invalid in ('3-1', '1;exit', str(max(os.sched_getaffinity(0))+1)):
         with pytest.raises(ValueError):
             affinity_prefix(invalid)
+
+
+def test_backend_is_part_of_shared_identity():
+    assert fingerprint([], '', 'python') != fingerprint([], '', 'cpp')
+    assert fingerprint([], '') == fingerprint([], '', 'python')
+
+
+def test_unknown_backend_rejected_before_launch():
+    import pytest
+    from go2_dds_ros2_bridge.shared_imu import shared_imu_node
+    with pytest.raises(ValueError, match='backend'):
+        shared_imu_node([], 'hardware', backend='invalid')
+
+
+def test_backend_forwarded_to_supervisor(monkeypatch):
+    import ament_index_python.packages
+    import launch_ros.actions
+    from go2_dds_ros2_bridge.shared_imu import shared_imu_node
+    monkeypatch.setattr(ament_index_python.packages, 'get_package_share_directory', lambda _: '/shared')
+    monkeypatch.setattr(launch_ros.actions, 'Node', lambda **kw: kw)
+    for backend in ('python', 'cpp'):
+        node = shared_imu_node(['--dds-domain-id', '1'], 'simulation', backend=backend)
+        arguments = node['arguments']
+        assert arguments[arguments.index('--backend')+1] == backend
+        assert node['executable'] == 'imu_bridge_supervisor'

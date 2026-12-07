@@ -164,3 +164,11 @@ Stopping the owner causes the other launch to start a replacement; stopping both
 stops the bridge. Failover has a startup gap and resets timestamp estimation and
 learned-motion integration, so odometry may be discontinuous. Manually started
 legacy bridges are not coordinated. A live but hung bridge is not auto-restarted.
+
+### IMU bridge backend
+
+Launch with `backend:=python` (default) or `backend:=cpp`. This currently selects
+only the shared IMU bridge. Both locomotion and Fast LIO launches must select the
+same backend and bridge affinity. Stop both launches before changing backend.
+For C++ build dependencies, validation, and CPU comparison commands, see
+[the C++ bridge guide](../go2_imu_bridge_cpp/README.md).

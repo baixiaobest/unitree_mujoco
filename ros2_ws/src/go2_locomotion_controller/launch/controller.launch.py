@@ -55,14 +55,14 @@ def _nodes(context):
              output="screen", parameters=[parameters], sigterm_timeout="120", sigkill_timeout="130"),
         shared_imu_node(["--run-mode", mode, "--dds-domain-id", domain,
                          "--dds-interface", interface], mode,
-                        config=value("imu_bridge_config"), affinity=value("imu_cpu_affinity"),
+                        backend=value("backend"), config=value("imu_bridge_config"), affinity=value("imu_cpu_affinity"),
                         monitor_topic=value("monitor_imu_topic"), monitor_rate=value("monitor_imu_rate")),
     ]
 
 
 def generate_launch_description():
     args = {
-        "run_mode": "hardware", "model_path": "", "policy_mode": "velocity_control",
+        "backend": "python", "run_mode": "hardware", "model_path": "", "policy_mode": "velocity_control",
         "device": "", "rate": "50", "kp": "30", "kd": "0.5",
         "dds_domain_id": "", "dds_interface": "", "logging": "false",
         "log_dir": str(Path.home() / ".local/share/go2_control/logs"),

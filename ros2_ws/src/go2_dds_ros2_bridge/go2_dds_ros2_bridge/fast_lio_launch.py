@@ -173,7 +173,8 @@ def _make_runtime_nodes(context, mode: str):
             arguments=common_bridge_arguments + ["--no-publish-tf", "--output-topic", cloud_topic],
         ),
         shared_imu_node(common_bridge_arguments, LaunchConfiguration("run_mode").perform(context),
-                        config=imu_bridge_config, affinity=affinity, topic=imu_topic),
+                        config=imu_bridge_config, affinity=affinity, topic=imu_topic,
+                        backend=LaunchConfiguration("backend").perform(context)),
         *([AffinityNode(
             package="robot_state_publisher",
             executable="robot_state_publisher",
@@ -342,6 +343,7 @@ def generate_launch_description(mode: str = "odometry") -> LaunchDescription:
     return LaunchDescription(
         [
             *mode_arguments,
+            DeclareLaunchArgument("backend", default_value="python", choices=["python", "cpp"], description="IMU bridge implementation; other nodes retain their current implementation."),
             DeclareLaunchArgument("cpu_affinity", default_value="", description="CPU list for all launched nodes, including the shared IMU bridge."),
             DeclareLaunchArgument(
                 "run_mode",
