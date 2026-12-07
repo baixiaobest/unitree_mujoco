@@ -20,7 +20,7 @@ def native(tmp_path_factory):
     compiler = shutil.which('g++')
     if not compiler:
         pytest.skip('g++ required for C++ parity tests')
-    package = Path(__file__).resolve().parents[2] / 'go2_imu_bridge_cpp'
+    package = Path(__file__).resolve().parents[1] / 'cpp' / 'imu'
     directory = tmp_path_factory.mktemp('native')
     source = directory / 'compare.cpp'
     source.write_text('''

@@ -18,7 +18,7 @@ from go2_dds_ros2_bridge.tf_utils import DEFAULT_LIDAR_TF_RPY_DEG
 def native(tmp_path_factory):
     if not shutil.which('g++'):
         pytest.skip('g++ required')
-    package = Path(__file__).resolve().parents[2]/'go2_clock_offset_bridge_cpp'
+    package = Path(__file__).resolve().parents[1]/'cpp'/'clock'
     temp = tmp_path_factory.mktemp('clock_native')
     source = temp/'compare.cpp'
     source.write_text('''

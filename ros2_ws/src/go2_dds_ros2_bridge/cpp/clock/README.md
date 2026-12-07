@@ -7,12 +7,12 @@ are compatible with Python. The deprecated `--filter-alpha` option is accepted a
 
 ## Build and launch
 
-Requires the same Unitree SDK2/CycloneDDS 0.10.2 installation as `go2_imu_bridge_cpp`.
+Requires the same Unitree SDK2/CycloneDDS 0.10.2 installation as the C++ IMU bridge.
 On Jetson use the existing CycloneDDS runtime shared with Python and ROS:
 
 ```bash
 cd ros2_ws
-colcon build --packages-select go2_clock_offset_bridge_cpp go2_imu_bridge_cpp go2_dds_ros2_bridge \
+colcon build --packages-select go2_dds_ros2_bridge \
   --parallel-workers 1 --cmake-args \
   -Dunitree_sdk2_DIR=$HOME/.local/opt/unitree_sdk2/lib/cmake/unitree_sdk2 \
   -DGO2_CYCLONEDDS_LIBRARY_DIR=$HOME/cyclonedds_ws/install/cyclonedds/lib
@@ -44,7 +44,7 @@ first representable float32 outside each boundary is tested explicitly.
 ## Validation
 
 ```bash
-colcon test --packages-select go2_clock_offset_bridge_cpp
+colcon test --packages-select go2_dds_ros2_bridge
 colcon test-result --verbose
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q src/go2_dds_ros2_bridge/test/test_cpp_clock_parity.py
 ```
@@ -54,8 +54,8 @@ Synthetic test uses raw DDS domain 173 and ROS domain 174, loopback only:
 ```bash
 unset CYCLONEDDS_URI
 ROS_DOMAIN_ID=174 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp python3 \
-  src/go2_clock_offset_bridge_cpp/tools/check_synthetic.py \
-  install/go2_clock_offset_bridge_cpp/lib/go2_clock_offset_bridge_cpp/clock_offset_bridge
+  src/go2_dds_ros2_bridge/cpp/clock/tools/check_synthetic.py \
+  install/go2_dds_ros2_bridge/lib/go2_dds_ros2_bridge/clock_offset_bridge_cpp
 ```
 
 Use your installed ROS middleware for laptop tests; Jetson validation uses CycloneDDS.

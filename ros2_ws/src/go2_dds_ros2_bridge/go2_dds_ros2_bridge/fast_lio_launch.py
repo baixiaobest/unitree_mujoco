@@ -169,8 +169,8 @@ def _make_runtime_nodes(context, mode: str):
             condition=IfCondition(LaunchConfiguration("temporal_lidar")),
         ),
         AffinityNode(
-            package="go2_clock_offset_bridge_cpp" if backend == "cpp" else "go2_dds_ros2_bridge",
-            executable="clock_offset_bridge",
+            package="go2_dds_ros2_bridge",
+            executable="clock_offset_bridge_cpp" if backend == "cpp" else "clock_offset_bridge",
             name="clock_offset_bridge",
             output="screen",
             arguments=common_bridge_arguments + ["--no-publish-tf", "--output-topic", cloud_topic],

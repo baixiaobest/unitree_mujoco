@@ -101,8 +101,9 @@ def main():
     from ament_index_python.packages import get_package_prefix
     from go2_dds_ros2_bridge.shared_imu import affinity_prefix
     prefix = affinity_prefix(options.affinity)
-    package = 'go2_imu_bridge_cpp' if options.backend == 'cpp' else 'go2_dds_ros2_bridge'
-    executable = Path(get_package_prefix(package)) / 'lib' / package / 'imu_bridge'
+    package = 'go2_dds_ros2_bridge'
+    executable_name = 'imu_bridge_cpp' if options.backend == 'cpp' else 'imu_bridge'
+    executable = Path(get_package_prefix(package)) / 'lib' / package / executable_name
     if not executable.is_file():
         raise RuntimeError('IMU backend executable is missing: %s; build %s first' % (executable, package))
     command = ([*prefix.split()] if prefix else []) + [str(executable), *arguments]

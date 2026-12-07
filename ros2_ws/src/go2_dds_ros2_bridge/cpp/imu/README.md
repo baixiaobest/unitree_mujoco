@@ -2,7 +2,7 @@
 
 Optional native implementation of the shared Go2 IMU bridge. Python remains the default.
 The `backend` launch argument selects the IMU bridge and, in Fast LIO launches,
-the clock-offset bridge. Build `go2_clock_offset_bridge_cpp` as well when selecting C++.
+the clock-offset bridge. Both native bridges are built within `go2_dds_ros2_bridge` when the Unitree SDK2 is available.
 
 ## Build
 
@@ -14,7 +14,7 @@ Build on both ROS Humble/laptop and ROS Foxy/Jetson with the same commands:
 
 ```bash
 cd ros2_ws
-colcon build --packages-select go2_imu_bridge_cpp go2_dds_ros2_bridge go2_locomotion_controller
+colcon build --packages-select go2_dds_ros2_bridge go2_locomotion_controller
 source install/setup.bash
 ```
 
@@ -22,7 +22,7 @@ For Jetson, configure the C++ bridge to use the same CycloneDDS 0.10.2
 installation as the existing Python bridge and ROS middleware:
 
 ```bash
-colcon build --packages-select go2_imu_bridge_cpp --cmake-args \
+colcon build --packages-select go2_dds_ros2_bridge --cmake-args \
   -Dunitree_sdk2_DIR=$HOME/.local/opt/unitree_sdk2/lib/cmake/unitree_sdk2 \
   -DGO2_CYCLONEDDS_LIBRARY_DIR=$HOME/cyclonedds_ws/install/cyclonedds/lib
 ```
@@ -63,7 +63,7 @@ For simulation, use the existing `run_mode:=simulation` and DDS interface argume
 ## Validate and compare
 
 ```bash
-colcon test --packages-select go2_imu_bridge_cpp
+colcon test --packages-select go2_dds_ros2_bridge
 colcon test-result --verbose
 # From ros2_ws, with Python bridge available on PYTHONPATH:
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q \
@@ -75,8 +75,8 @@ Synthetic test on loopback, isolated from robot DDS and normal ROS domains:
 
 ```bash
 ROS_DOMAIN_ID=172 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp python3 \
-  src/go2_imu_bridge_cpp/tools/check_synthetic.py \
-  install/go2_imu_bridge_cpp/lib/go2_imu_bridge_cpp/imu_bridge \
+  src/go2_dds_ros2_bridge/cpp/imu/tools/check_synthetic.py \
+  install/go2_dds_ros2_bridge/lib/go2_dds_ros2_bridge/imu_bridge_cpp \
   --config src/go2_dds_ros2_bridge/config/imu_bridge_fastlio.yaml
 ```
 
@@ -86,7 +86,7 @@ configuration, CPU affinity, subscribers, and robot state. Warm up first; take t
 
 ```bash
 pgrep -af '/imu_bridge '
-python3 src/go2_imu_bridge_cpp/tools/sample_cpu.py WORKER_PID --seconds 30
+python3 src/go2_dds_ros2_bridge/cpp/imu/tools/sample_cpu.py WORKER_PID --seconds 30
 ```
 
 Use the worker PID, not `imu_bridge_supervisor`. This includes DDS background threads.
