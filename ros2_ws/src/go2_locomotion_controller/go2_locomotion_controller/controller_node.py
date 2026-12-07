@@ -122,6 +122,9 @@ class ControllerNode(Node):
         return self._request_posture("lay_down", response)
 
     def _request_posture(self, name, response):
+        if self._state in ("starting", "warming_up"):
+            response.success, response.message = False, "Controller initializing; wait for policy warm-up"
+            return response
         if self._env is not None and getattr(self._env.robot_comm, "emergency_damping", False) is True:
             response.success, response.message = False, "Emergency damping latched; restart controller to recover"
             return response
@@ -240,6 +243,21 @@ class ControllerNode(Node):
                     except ProcessLookupError:
                         pass  # A short-lived thread exited during enumeration.
                 self.get_logger().info(f"CPU affinity applied to all current threads: {sorted(self._affinity_cpus)}")
+            from utils.policy_warmup import warm_up_policy
+            self._state = "warming_up"
+            self.get_logger().info("Warming up policy without motor output")
+            observation_dim = self._env._observation_manager.get_observation_dim(
+                self._env.policy_observation_layout)
+            if cfg["policy_mode"] == "velocity_control":
+                observation_shape = (self._env.policy_history_length, observation_dim)
+            else:
+                observation_shape = (observation_dim,)
+            warmup_seconds = warm_up_policy(
+                self._env.policy, observation_shape, self._env.model_device,
+                estimate_velocity=cfg["policy_mode"] == "velocity_control")
+            self.get_logger().info(f"Policy warm-up complete in {warmup_seconds:.3f}s")
+            if self._stop.is_set():
+                return
             if cfg["run_mode"] == "simulation":
                 self._run_simulation()
             else:
