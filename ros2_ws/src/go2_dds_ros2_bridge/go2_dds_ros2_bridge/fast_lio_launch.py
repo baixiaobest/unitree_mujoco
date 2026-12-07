@@ -66,6 +66,14 @@ def _make_common_bridge_arguments(context) -> list[str]:
     return arguments
 
 
+def _node_parameters(path, node_name, overrides):
+    config = yaml.safe_load(Path(path).read_text())
+    params = dict(config.get("/**", {}).get("ros__parameters", {}))
+    params.update(config.get(node_name, {}).get("ros__parameters", {}))
+    params.update(overrides)
+    return params
+
+
 def _make_runtime_nodes(context, mode: str):
     common_bridge_arguments = _make_common_bridge_arguments(context)
     fast_lio_config = LaunchConfiguration("fast_lio_config").perform(context)
@@ -153,10 +161,8 @@ def _make_runtime_nodes(context, mode: str):
             executable="temporal_lidar",
             name="temporal_lidar",
             output="screen",
-            parameters=[
-                temporal_lidar_config,
-                {"map_frame": corrected_map_frame},
-            ],
+            parameters=[_node_parameters(temporal_lidar_config, "temporal_lidar",
+                                         {"map_frame": corrected_map_frame})],
             condition=IfCondition(LaunchConfiguration("temporal_lidar")),
         ),
         AffinityNode(
@@ -268,11 +274,10 @@ def _make_runtime_nodes(context, mode: str):
             executable="navigation",
             name="navigation",
             output="screen",
-            parameters=[
-                navigation_config,
-                *([ {"policy_path": navigation_policy_path} ] if navigation_policy_path else []),
-                {"command_mode": "cbf" if cbf_enabled else "direct", "map_frame": corrected_map_frame},
-            ],
+            parameters=[_node_parameters(navigation_config, "navigation", {
+                **({"policy_path": navigation_policy_path} if navigation_policy_path else {}),
+                "command_mode": "cbf" if cbf_enabled else "direct", "map_frame": corrected_map_frame,
+            })],
             condition=IfCondition(LaunchConfiguration("navigation")),
         ),
         AffinityNode(package="go2_dds_ros2_bridge", executable="cbf_world_state",
