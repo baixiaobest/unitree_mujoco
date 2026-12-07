@@ -43,6 +43,7 @@ def _make_common_bridge_arguments(context) -> list[str]:
         )
         resolved_interface = (
             dds_interface_override
+            or os.environ.get("GO2_DDS_INTERFACE", "").strip()
             or simulation_dds_interface
             or DEFAULT_SIMULATION_DDS_RUNTIME.interface
         )
@@ -54,6 +55,7 @@ def _make_common_bridge_arguments(context) -> list[str]:
         )
         resolved_interface = (
             dds_interface_override
+            or os.environ.get("GO2_DDS_INTERFACE", "").strip()
             or hardware_dds_interface
             or DEFAULT_HARDWARE_DDS_RUNTIME.interface
         )
@@ -180,32 +182,17 @@ def _make_runtime_nodes(context, mode: str):
             executable="static_transform_publisher",
             name="go2_lidar_static_tf",
             output="screen",
-            arguments=[
-                "--x", str(DEFAULT_LIDAR_TF_XYZ[0]),
-                "--y", str(DEFAULT_LIDAR_TF_XYZ[1]),
-                "--z", str(DEFAULT_LIDAR_TF_XYZ[2]),
-                "--roll", str(DEFAULT_LIDAR_TF_RPY_DEG[0] * 3.141592653589793 / 180.0),
-                "--pitch", str(DEFAULT_LIDAR_TF_RPY_DEG[1] * 3.141592653589793 / 180.0),
-                "--yaw", str(DEFAULT_LIDAR_TF_RPY_DEG[2] * 3.141592653589793 / 180.0),
-                "--frame-id", "base_link",
-                "--child-frame-id", "utlidar_lidar",
-            ],
+            arguments=[str(v) for v in DEFAULT_LIDAR_TF_XYZ] + [
+                str(DEFAULT_LIDAR_TF_RPY_DEG[i] * 3.141592653589793 / 180.0) for i in (2, 1, 0)
+            ] + ["base_link", "utlidar_lidar"],
         ),
         AffinityNode(
             package="tf2_ros",
             executable="static_transform_publisher",
             name="go2_body_to_base_link_static_tf",
             output="screen",
-            arguments=[
-                "--x", str(body_to_base_translation[0]),
-                "--y", str(body_to_base_translation[1]),
-                "--z", str(body_to_base_translation[2]),
-                "--roll", "0.0",
-                "--pitch", "0.0",
-                "--yaw", "0.0",
-                "--frame-id", "body",
-                "--child-frame-id", "base_link",
-            ],
+            arguments=[str(v) for v in body_to_base_translation] +
+                      ["0.0", "0.0", "0.0", "body", "base_link"],
         ),
         AffinityNode(
             package="fast_lio",
