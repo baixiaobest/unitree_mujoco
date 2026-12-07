@@ -17,9 +17,20 @@ colcon build --packages-select go2_imu_bridge_cpp go2_dds_ros2_bridge go2_locomo
 source install/setup.bash
 ```
 
-Use `RMW_IMPLEMENTATION=rmw_fastrtps_cpp` for the native backend: ROS's CycloneDDS
-plugin may use a different ABI from the Unitree SDK. The executable embeds the
-SDK library directory in its runtime search path; no global library replacement is needed.
+For Jetson, configure the C++ bridge to use the same CycloneDDS 0.10.2
+installation as the existing Python bridge and ROS middleware:
+
+```bash
+colcon build --packages-select go2_imu_bridge_cpp --cmake-args \
+  -Dunitree_sdk2_DIR=$HOME/.local/opt/unitree_sdk2/lib/cmake/unitree_sdk2 \
+  -DGO2_CYCLONEDDS_LIBRARY_DIR=$HOME/cyclonedds_ws/install/cyclonedds/lib
+```
+
+Use `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` and ensure the same library directory
+is first in `LD_LIBRARY_PATH`. The library must be ABI-compatible with SDK2's
+CycloneDDS 0.10.2 headers and C++ library. Check the loaded library in
+`/proc/WORKER_PID/maps` when changing the environment.
+
 Generated `LearnedMotion.c/.h` are checked in, so building needs no IDL compiler.
 Regenerate using **CycloneDDS 0.10.2** `idlc -l c -o src idl/LearnedMotion.idl`.
 Its wire contract must match `go2_dds_ros2_bridge/learned_motion_dds.py`.
@@ -62,7 +73,7 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q \
 Synthetic test on loopback, isolated from robot DDS and normal ROS domains:
 
 ```bash
-ROS_DOMAIN_ID=172 RMW_IMPLEMENTATION=rmw_fastrtps_cpp python3 \
+ROS_DOMAIN_ID=172 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp python3 \
   src/go2_imu_bridge_cpp/tools/check_synthetic.py \
   install/go2_imu_bridge_cpp/lib/go2_imu_bridge_cpp/imu_bridge \
   --config src/go2_dds_ros2_bridge/config/imu_bridge_fastlio.yaml

@@ -366,12 +366,6 @@ private:
 } // namespace go2_imu
 int main(int argc, char **argv) {
   try {
-    const char *rmw = std::getenv("RMW_IMPLEMENTATION");
-    if (rmw && std::string(rmw) == "rmw_cyclonedds_cpp") {
-      throw std::runtime_error(
-          "Use RMW_IMPLEMENTATION=rmw_fastrtps_cpp for this backend; the "
-          "Unitree SDK bundles a separate CycloneDDS ABI");
-    }
     auto args = rclcpp::init_and_remove_ros_arguments(argc, argv);
     auto config = go2_imu::parse_config(args);
     auto node = std::make_shared<go2_imu::Bridge>(config);

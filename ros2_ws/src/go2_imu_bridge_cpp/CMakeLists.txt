@@ -17,10 +17,15 @@ add_executable(imu_bridge src/imu_bridge.cpp src/LearnedMotion.c)
 get_target_property(GO2_SDK_INCLUDE_DIRS unitree_sdk2 INTERFACE_INCLUDE_DIRECTORIES)
 target_include_directories(imu_bridge BEFORE PRIVATE ${GO2_SDK_INCLUDE_DIRS} include src)
 target_link_libraries(imu_bridge unitree_sdk2 yaml-cpp)
-# Use the SDK DDS libraries on both architectures; never depend on a global ldconfig change.
+# Point the runtime at the CycloneDDS installation used by ROS and unitree_sdk2py.
+# It must be ABI-compatible with the headers and SDK2 C++ library (0.10.2).
+set(GO2_CYCLONEDDS_LIBRARY_DIR "" CACHE PATH "CycloneDDS library directory used at runtime")
+if(NOT GO2_CYCLONEDDS_LIBRARY_DIR)
+ set(GO2_CYCLONEDDS_LIBRARY_DIR "$<TARGET_FILE_DIR:ddsc>")
+endif()
 set_target_properties(imu_bridge PROPERTIES
- BUILD_RPATH "$<TARGET_FILE_DIR:ddsc>"
- INSTALL_RPATH "$<TARGET_FILE_DIR:ddsc>")
+ BUILD_RPATH "${GO2_CYCLONEDDS_LIBRARY_DIR}"
+ INSTALL_RPATH "${GO2_CYCLONEDDS_LIBRARY_DIR};$<TARGET_FILE_DIR:ddsc>")
 ament_target_dependencies(imu_bridge rclcpp sensor_msgs geometry_msgs nav_msgs)
 target_compile_options(imu_bridge PRIVATE -Wall -Wextra)
 install(TARGETS imu_bridge DESTINATION lib/${PROJECT_NAME})

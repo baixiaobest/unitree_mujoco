@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a bridge executable with synthetic DDS inputs on loopback only.
 
-Run in a fresh process with ROS_DOMAIN_ID=172, RMW_IMPLEMENTATION=rmw_fastrtps_cpp.
+Run in a fresh process with ROS_DOMAIN_ID=172, RMW_IMPLEMENTATION=rmw_cyclonedds_cpp.
 Requires the existing Python Unitree SDK and ROS Python messages. No motor commands.
 """
 import argparse
