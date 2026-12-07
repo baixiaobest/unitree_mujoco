@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from go2_dds_ros2_bridge.shared_imu import shared_imu_node, affinity_prefix
 from pathlib import Path
 import os
