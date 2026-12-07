@@ -1,7 +1,8 @@
 # C++ IMU bridge
 
 Optional native implementation of the shared Go2 IMU bridge. Python remains the default.
-The `backend` launch argument selects the **IMU bridge only** for now.
+The `backend` launch argument selects the IMU bridge and, in Fast LIO launches,
+the clock-offset bridge. Build `go2_clock_offset_bridge_cpp` as well when selecting C++.
 
 ## Build
 

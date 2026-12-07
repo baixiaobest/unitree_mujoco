@@ -151,10 +151,12 @@ ros2 service call /go2/inference_test_disable std_srvs/srv/Trigger '{}'
 
 For timing diagnostics, launch with `GO2_CONTROL_PROFILE=1`. The controller reports five-second stage timings and CPU-to-wall ratios, including separate overrun and within-budget summaries. Compare steady walking windows; profiling does not synchronize CUDA, so GPU completion may be reflected in a later transfer measurement. Profiling is off by default. Inference test does not measure DDS motor-write time or moving-state inputs.
 
-### IMU bridge backend
+### Bridge backend
 
-Launch with `backend:=python` (default) or `backend:=cpp`. This currently selects
-only the shared IMU bridge. Both locomotion and Fast LIO launches must select the
+Launch with `backend:=python` (default) or `backend:=cpp`. This selects the shared
+IMU bridge and, in Fast LIO launches, the clock-offset bridge. Build
+`go2_clock_offset_bridge_cpp` alongside the C++ IMU package for Fast LIO.
+Both locomotion and Fast LIO launches must select the
 same backend and bridge affinity. Stop both launches before changing backend.
 For C++ build dependencies, validation, and CPU comparison commands, see
 [the C++ bridge guide](../go2_imu_bridge_cpp/README.md).

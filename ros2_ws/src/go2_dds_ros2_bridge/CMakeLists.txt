@@ -113,6 +113,8 @@ install(
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_cpp_clock_parity test/test_cpp_clock_parity.py
+    ENV PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 60)
   ament_add_pytest_test(test_cpp_imu_parity test/test_cpp_imu_parity.py
     ENV PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 60)
   ament_add_pytest_test(test_shared_imu_supervisor test/test_shared_imu_supervisor.py)

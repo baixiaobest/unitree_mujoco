@@ -100,6 +100,9 @@ def _make_runtime_nodes(context, mode: str):
         Path(map_path).parent.mkdir(parents=True, exist_ok=True)
     if localization and (not map_path or not Path(map_path).is_file()):
         raise ValueError("localization requires map_path pointing to an existing PCD file")
+    backend = LaunchConfiguration("backend").perform(context)
+    if backend not in ("python", "cpp"):
+        raise ValueError("backend must be python or cpp")
     imu_topic = LaunchConfiguration("imu_topic").perform(context)
     robot_model = LaunchConfiguration("robot_model").perform(context).strip().lower() in ("true", "1", "yes")
     imu_bridge_config = LaunchConfiguration("imu_bridge_config").perform(context)
@@ -166,7 +169,7 @@ def _make_runtime_nodes(context, mode: str):
             condition=IfCondition(LaunchConfiguration("temporal_lidar")),
         ),
         AffinityNode(
-            package="go2_dds_ros2_bridge",
+            package="go2_clock_offset_bridge_cpp" if backend == "cpp" else "go2_dds_ros2_bridge",
             executable="clock_offset_bridge",
             name="clock_offset_bridge",
             output="screen",
@@ -343,7 +346,7 @@ def generate_launch_description(mode: str = "odometry") -> LaunchDescription:
     return LaunchDescription(
         [
             *mode_arguments,
-            DeclareLaunchArgument("backend", default_value="python", choices=["python", "cpp"], description="IMU bridge implementation; other nodes retain their current implementation."),
+            DeclareLaunchArgument("backend", default_value="python", choices=["python", "cpp"], description="IMU and clock-offset bridge implementation; other nodes retain their current implementation."),
             DeclareLaunchArgument("cpu_affinity", default_value="", description="CPU list for all launched nodes, including the shared IMU bridge."),
             DeclareLaunchArgument(
                 "run_mode",
