@@ -14,7 +14,8 @@ find_package(yaml-cpp REQUIRED)
 list(APPEND CMAKE_PREFIX_PATH /opt/unitree_robotics/lib/cmake)
 find_package(unitree_sdk2 REQUIRED)
 add_executable(imu_bridge src/imu_bridge.cpp src/LearnedMotion.c)
-target_include_directories(imu_bridge PRIVATE include src)
+get_target_property(GO2_SDK_INCLUDE_DIRS unitree_sdk2 INTERFACE_INCLUDE_DIRECTORIES)
+target_include_directories(imu_bridge BEFORE PRIVATE ${GO2_SDK_INCLUDE_DIRS} include src)
 target_link_libraries(imu_bridge unitree_sdk2 yaml-cpp)
 # Use the SDK DDS libraries on both architectures; never depend on a global ldconfig change.
 set_target_properties(imu_bridge PROPERTIES
