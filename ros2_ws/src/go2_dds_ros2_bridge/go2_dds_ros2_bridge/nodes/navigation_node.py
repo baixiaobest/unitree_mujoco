@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import sys
 from dataclasses import dataclass
 from time import time_ns
@@ -222,7 +223,7 @@ class NavigationNode(Node):
         self.declare_parameter("device", config.device)
 
         self._config = NavigationConfig(
-            policy_path=str(self.get_parameter("policy_path").value),
+            policy_path=os.environ.get("GO2_NAVIGATION_MODEL_PATH") or str(self.get_parameter("policy_path").value),
             goal_topic=str(self.get_parameter("goal_topic").value),
             velocity_topic=str(self.get_parameter("velocity_topic").value),
             imu_topic=str(self.get_parameter("imu_topic").value),
