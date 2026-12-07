@@ -247,8 +247,10 @@ private:
   geometry_msgs::msg::TransformStamped raw_lookup(const std::string &target,
                                                   const std::string &source,
                                                   int64_t stamp) {
-    return buffer_.lookupTransform(target, source, time(stamp),
-                                   rclcpp::Duration::from_seconds(0));
+    // BufferCore performs an immediate lookup without the timed Buffer
+    // overload's dedicated-thread check (which floods stdout on ROS Foxy).
+    return buffer_.tf2::BufferCore::lookupTransform(
+        target, source, tf2::TimePoint(std::chrono::nanoseconds(stamp)));
   }
   std::optional<Pose> predict(const std::string &source, int64_t stamp) {
     try {
