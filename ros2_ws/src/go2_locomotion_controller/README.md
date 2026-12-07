@@ -1,6 +1,6 @@
 # Go2 ROS 2 locomotion controller
 
-This package runs the existing `simulate_python` policy and Unitree DDS control code under a ROS 2 node. The same `run_mode:=hardware` launch works on a laptop connected to the Go2 or on Jetson. `run_mode:=simulation` uses the existing lockstep MuJoCo environment.
+This package provides Python and optional C++ hardware locomotion controllers under the same ROS 2 interface. The Python backend reuses `simulate_python`. The same `run_mode:=hardware` launch works on a laptop connected to the Go2 or on Jetson. `run_mode:=simulation` uses the existing lockstep MuJoCo environment.
 
 ## Build
 
@@ -151,12 +151,32 @@ ros2 service call /go2/inference_test_disable std_srvs/srv/Trigger '{}'
 
 For timing diagnostics, launch with `GO2_CONTROL_PROFILE=1`. The controller reports five-second stage timings and CPU-to-wall ratios, including separate overrun and within-budget summaries. Compare steady walking windows; profiling does not synchronize CUDA, so GPU completion may be reflected in a later transfer measurement. Profiling is off by default. Inference test does not measure DDS motor-write time or moving-state inputs.
 
-### Bridge backend
+### Controller and bridge backend
 
-Launch with `backend:=python` (default) or `backend:=cpp`. This selects the shared
-IMU bridge and, in Fast LIO launches, the clock-offset and temporal LiDAR nodes.
-All native backends are built inside `go2_dds_ros2_bridge`.
-Both locomotion and Fast LIO launches must select the
-same backend and bridge affinity. Stop both launches before changing backend.
-For C++ build dependencies, validation, and CPU comparison commands, see
-[the C++ bridge guide](../go2_dds_ros2_bridge/cpp/imu/README.md).
+`backend:=python` (default) selects the existing controller and bridges.
+`backend:=cpp` selects the native hardware velocity controller and shared IMU bridge;
+Fast LIO uses the same argument for its native bridges. Both launches must use matching
+backend and IMU affinity. Stop both before changing backend.
+
+Build the native controller using the Python interpreter that contains PyTorch:
+
+```bash
+colcon build --packages-up-to go2_locomotion_controller --cmake-args \
+  -DGO2_BUILD_CPP_CONTROLLER=ON -DCMAKE_BUILD_TYPE=Release
+source install/setup.bash
+```
+
+On a six-core Jetson, an initial comparison configuration is:
+
+```bash
+GO2_CONTROL_PROFILE=1 ros2 launch go2_locomotion_controller controller.launch.py \
+  backend:=cpp device:=cuda cpu_affinity:=4-5 imu_cpu_affinity:=0-3
+```
+
+Use the same affinity and workload for the Python comparison. First enable the existing
+laid-down inference test in the monitor. Validate posture/damping before walking;
+compare overruns and motor-command intervals as well as CPU usage. Profiling is disabled
+when `GO2_CONTROL_PROFILE` is unset. Native inference timing includes device transfers
+and completion; CPU/wall ratios exclude the loop's intentional sleep.
+
+See [native controller validation and build details](cpp/README.md) for dependencies, tests, and logging.

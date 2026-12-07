@@ -36,6 +36,16 @@ def _nodes(context):
     mode = value("run_mode")
     if mode not in ("hardware", "simulation"):
         raise ValueError("run_mode must be hardware or simulation")
+    backend = value("backend")
+    if backend not in ("python", "cpp"):
+        raise ValueError("backend must be python or cpp")
+    if backend == "cpp":
+        if mode != "hardware" or value("policy_mode") != "velocity_control":
+            raise ValueError("C++ controller supports run_mode:=hardware policy_mode:=velocity_control only")
+        from ament_index_python.packages import get_package_prefix
+        executable = Path(get_package_prefix("go2_locomotion_controller")) / "lib/go2_locomotion_controller/controller_cpp"
+        if not executable.is_file():
+            raise ValueError("controller_cpp is not built; rebuild with --cmake-args -DGO2_BUILD_CPP_CONTROLLER=ON")
     domain = value("dds_domain_id") or ("1" if mode == "simulation" else "0")
     interface = value("dds_interface") or os.environ.get("GO2_DDS_INTERFACE") or ("wlo1" if mode == "simulation" else "enp108s0")
     device = value("device") or ("cpu" if mode == "simulation" else "cuda")
@@ -51,7 +61,7 @@ def _nodes(context):
         "input_source": value("input_source"),
     }
     return [
-        Node(package="go2_locomotion_controller", executable="controller", name="go2_locomotion_controller",
+        Node(package="go2_locomotion_controller", executable="controller_cpp" if backend == "cpp" else "controller", name="go2_locomotion_controller",
              output="screen", parameters=[parameters], sigterm_timeout="120", sigkill_timeout="130"),
         shared_imu_node(["--run-mode", mode, "--dds-domain-id", domain,
                          "--dds-interface", interface], mode,
