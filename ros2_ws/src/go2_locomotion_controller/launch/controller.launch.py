@@ -1,3 +1,4 @@
+from go2_dds_ros2_bridge.shared_imu import shared_imu_node
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
@@ -52,12 +53,10 @@ def _nodes(context):
     return [
         Node(package="go2_locomotion_controller", executable="controller", name="go2_locomotion_controller",
              output="screen", parameters=[parameters], sigterm_timeout="120", sigkill_timeout="130"),
-        Node(package="go2_dds_ros2_bridge", executable="imu_bridge", name="go2_imu_bridge",
-             output="screen", prefix=_affinity_prefix(value("imu_cpu_affinity")), arguments=["--run-mode", mode, "--dds-domain-id", domain,
-                                          "--dds-interface", interface, "--ros-topic", "/imu/data_raw",
-                                          "--joint-states-topic", "/joint_states",
-                                          "--monitor-imu-topic", value("monitor_imu_topic"),
-                                          "--monitor-imu-rate", value("monitor_imu_rate")]),
+        shared_imu_node(["--run-mode", mode, "--dds-domain-id", domain,
+                         "--dds-interface", interface], mode,
+                        config=value("imu_bridge_config"), affinity=value("imu_cpu_affinity"),
+                        monitor_topic=value("monitor_imu_topic"), monitor_rate=value("monitor_imu_rate")),
     ]
 
 
@@ -67,7 +66,7 @@ def generate_launch_description():
         "device": "", "rate": "50", "kp": "30", "kd": "0.5",
         "dds_domain_id": "", "dds_interface": "", "logging": "false",
         "log_dir": str(Path.home() / ".local/share/go2_control/logs"),
-        "cpu_affinity": "", "imu_cpu_affinity": "", "sim_scene_path": "",
+        "cpu_affinity": "", "imu_cpu_affinity": "", "imu_bridge_config": "", "sim_scene_path": "",
         "input_source": "browser", "monitor_imu_topic": "/go2/monitor/imu", "monitor_imu_rate": "20",
     }
     return LaunchDescription([DeclareLaunchArgument(name, default_value=default)

@@ -6,6 +6,8 @@ find_package(ament_cmake_python REQUIRED)
 find_package(go2_dds_ros2_bridge_msgs REQUIRED)
 
 ament_python_install_package(${PROJECT_NAME})
+install(PROGRAMS go2_dds_ros2_bridge/imu_bridge_supervisor.py
+  DESTINATION lib/${PROJECT_NAME} RENAME imu_bridge_supervisor)
 install(PROGRAMS scripts/analyze_fast_lio_bag.py
   DESTINATION lib/${PROJECT_NAME} RENAME analyze_fast_lio_bag)
 install(PROGRAMS go2_dds_ros2_bridge/nodes/cbf_world_node.py DESTINATION lib/${PROJECT_NAME} RENAME cbf_world_state)
@@ -111,6 +113,7 @@ install(
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_shared_imu_supervisor test/test_shared_imu_supervisor.py)
   ament_add_pytest_test(test_cbf_world test/test_cbf_world.py)
   ament_add_pytest_test(test_learned_motion_integration test/test_learned_motion_integration.py)
   ament_add_pytest_test(test_cbf_map test/test_cbf_map.py)

@@ -22,6 +22,10 @@ colcon build --packages-up-to go2_locomotion_controller go2_status_web
 source install/setup.bash
 ```
 
+## Deployment and launch
+
+### Models and DDS
+
 The launch defaults to the same TorchScript model as `simulate_python/scripts/control_robot_hardware.py`: `logs/rsl_rl/ObstacleAvoidance/Locomotion/locomotion_velocity_estimator_jit.pt` at the IsaacLab repository root. If that file is unavailable, it looks for `~/.local/share/go2_control/models/locomotion_velocity_estimator_jit.pt`. Set `GO2_LOCOMOTION_MODEL_PATH` to override the path, or pass `model_path:=/absolute/path/to/model.pt` when the variable is unset. Navigation uses `GO2_NAVIGATION_MODEL_PATH` when set; otherwise it uses `navigation_policy_path` or `navigation.yaml`. The launch file installs the Go2 MuJoCo scene and assets into the package share directory.
 
 Set `GO2_DDS_INTERFACE` to select the Unitree DDS network interface, for example `export GO2_DDS_INTERFACE=eth0` on the Jetson. An explicit `dds_interface:=...` launch argument takes precedence. This setting applies to hardware and simulation launches.
@@ -34,6 +38,8 @@ export LD_LIBRARY_PATH="$HOME/cyclonedds_ws/install/cyclonedds/lib:$LD_LIBRARY_P
 
 That Jetson also has a different `/usr/local/lib/libddsc.so.0` build whose Iceoryx write path crashes with the installed SDK Python binding. Import order does not fix it. This path setting is specific to that Jetson; laptop testing needs no change. Restart existing ROS processes from a new terminal after changing it.
 
+### Launch
+
 ```bash
 ros2 launch go2_locomotion_controller controller.launch.py \
   run_mode:=simulation device:=cpu \
@@ -45,6 +51,8 @@ ros2 launch go2_locomotion_controller controller.launch.py \
 ```
 
 Hardware locomotion defaults to GPU inference; simulation defaults to CPU. Override with `device:=cpu` or `device:=cuda`. Observation and command construction stay on CPU; only assembled observations and policy inputs transfer to the GPU, and policy outputs return to CPU. The default hardware DDS domain is `0`; the simulation DDS domain is `1`. `ROS_DOMAIN_ID` controls ROS discovery separately. Set `input_source:=browser` (default) for web gamepad control. `input_source:=local` uses the existing pygame controller, and is required for `policy_mode:=position_control`.
+
+### CPU affinity
 
 On hardware, set `cpu_affinity:=CPU_LIST` if the Jetson needs CPU pinning (for example, `cpu_affinity:=2-5`; choose CPUs available on that machine). This applies to the controller and existing DDS threads, as in the original script. `/diagnostics` reports `control_rate_hz` (target 50), updated once per second. Set `GO2_CONTROL_PROFILE=1` to also report `control_max_step_ms`, `control_max_interval_ms`, cumulative `step_overruns`, and inference-test timing; these detailed measurements are disabled by default.
 
@@ -59,9 +67,11 @@ ros2 launch go2_status_web monitor.launch.py cpu_affinity:=0-3
 
 The launch files use `taskset` for the bridge and monitor; install it with the system `util-linux` package if needed. Empty affinity arguments leave the process affinity unchanged. These settings do not reserve cores from other processes or kernel work.
 
+### Simulation
+
 In simulation mode, MuJoCo physics advances at its configured 5 ms timestep, simulated DDS state publishes at 100 Hz, and the policy runs at `rate` (50 Hz by default). The loop targets real time. The Controller tab shows the measured simulation speed; a laptop can still run slower if physics, rendering, DDS, and policy inference exceed the available CPU time.
 
-Headless posture commands:
+### Posture commands and ROS interfaces
 
 The monitor's **Emergency damping** button asks for confirmation and calls `/go2/emergency_damping` (`std_srvs/srv/Trigger`). The controller latches Kp 0 / Kd 1 damping at the motor-send boundary, including during posture transitions and inference testing. Restart the controller to recover. It requires a working browser/server/ROS/DDS connection and may let a standing robot collapse; it is not a hardware power cut.
 

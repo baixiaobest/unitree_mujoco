@@ -16,7 +16,7 @@ To record a bag while localization runs with match_debug:=true:
     ros2 bag record -o fast_lio_debug_bag \
       /Odometry /fast_lio/estimator_diagnostics /fast_lio/pose_information /fast_lio/match_debug \
       /fast_lio/velocity_fusion_debug /utlidar/time_corrected/cloud \
-      /imu/data_fastlio /imu/data_fastlio_raw /odom /estimated_velocity /tf /tf_static
+      /imu/data_fastlio /imu/data_raw /odom /estimated_velocity /tf /tf_static
 
 Press Ctrl+C to finish recording. The IMU topic is the Go2 body IMU.
 Use replay_fast_lio_bag.py to produce a result bag from the recorded inputs.
@@ -39,7 +39,7 @@ import numpy as np
 
 
 DIAGNOSTICS_TOPIC = "/fast_lio/estimator_diagnostics"
-BODY_IMU_TOPIC = "/imu/data_fastlio_raw"
+BODY_IMU_TOPIC = "/imu/data_raw"
 ODOMETRY_TOPIC = "/Odometry"
 MATCH_DEBUG_TOPIC = "/fast_lio/match_debug"
 POSE_INFORMATION_TOPIC = "/fast_lio/pose_information"
@@ -73,6 +73,8 @@ def read_bag(bag, diagnostics_topic, imu_topic, odometry_topic, match_debug_topi
         rosbag2_py.ConverterOptions(input_serialization_format="cdr", output_serialization_format="cdr"),
     )
     topic_types = {item.name: item.type for item in reader.get_all_topics_and_types()}
+    if imu_topic not in topic_types and imu_topic == BODY_IMU_TOPIC and "/imu/data_fastlio_raw" in topic_types:
+        imu_topic = "/imu/data_fastlio_raw"
     if imu_topic not in topic_types and imu_topic == BODY_IMU_TOPIC and "/imu/data_fastlio" in topic_types:
         imu_topic = "/imu/data_fastlio"
     expected = {diagnostics_topic: "fast_lio/msg/EstimatorDiagnostics",

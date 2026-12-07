@@ -1,3 +1,4 @@
+from go2_dds_ros2_bridge.shared_imu import shared_imu_node, affinity_prefix
 from pathlib import Path
 import os
 
@@ -121,8 +122,13 @@ def _make_runtime_nodes(context, mode: str):
         raise ValueError("velocity_mode must be imu_lidar or imu_lidar_learned_velocity")
     body_to_base_translation = (-DEFAULT_IMU_TF_XYZ[0], -DEFAULT_IMU_TF_XYZ[1], -DEFAULT_IMU_TF_XYZ[2])
 
+    affinity = LaunchConfiguration("cpu_affinity").perform(context)
+    prefix = affinity_prefix(affinity)
+    def AffinityNode(*args, **kwargs):
+        return Node(*args, prefix=prefix, **kwargs)
+
     return [
-        *([Node(package="icp_relocalization", executable="icp_node", name="icp_node",
+        *([AffinityNode(package="icp_relocalization", executable="icp_node", name="icp_node",
                 output="screen", parameters=[{
                     "map_path": checkpoint_map_path if checkpoint_mapping else map_path,
                     "checkpoint_mapping": checkpoint_mapping,
@@ -138,7 +144,7 @@ def _make_runtime_nodes(context, mode: str):
                     "lidar_in_imu_translation": [float(value) for value in extrinsic_translation],
                     "lidar_in_imu_rotation": flatten_rotation_matrix(extrinsic_rotation),
                 }], remappings=[("/pointcloud2", cloud_topic)])] if localization or checkpoint_mapping else []),
-        Node(
+        AffinityNode(
             package="go2_dds_ros2_bridge",
             executable="temporal_lidar",
             name="temporal_lidar",
@@ -149,24 +155,16 @@ def _make_runtime_nodes(context, mode: str):
             ],
             condition=IfCondition(LaunchConfiguration("temporal_lidar")),
         ),
-        Node(
+        AffinityNode(
             package="go2_dds_ros2_bridge",
             executable="clock_offset_bridge",
             name="clock_offset_bridge",
             output="screen",
             arguments=common_bridge_arguments + ["--no-publish-tf", "--output-topic", cloud_topic],
         ),
-        Node(
-            package="go2_dds_ros2_bridge",
-            executable="imu_bridge",
-            name="imu_bridge",
-            output="screen",
-            arguments=common_bridge_arguments + ["--ros-topic", imu_topic,
-                                                  "--raw-ros-topic", f"{imu_topic}_raw",
-                                                  "--frame-id", "body", "--config-file", imu_bridge_config]
-                      + (["--joint-states-topic", "/joint_states"] if robot_model else []),
-        ),
-        *([Node(
+        shared_imu_node(common_bridge_arguments, LaunchConfiguration("run_mode").perform(context),
+                        config=imu_bridge_config, affinity=affinity, topic=imu_topic),
+        *([AffinityNode(
             package="robot_state_publisher",
             executable="robot_state_publisher",
             name="go2_robot_state_publisher",
@@ -175,7 +173,7 @@ def _make_runtime_nodes(context, mode: str):
                 FindPackageShare("go2_description"), "urdf", "go2_description.urdf"
             ]).perform(context)).read_text()}],
         )] if robot_model else []),
-        Node(
+        AffinityNode(
             package="tf2_ros",
             executable="static_transform_publisher",
             name="go2_lidar_static_tf",
@@ -191,7 +189,7 @@ def _make_runtime_nodes(context, mode: str):
                 "--child-frame-id", "utlidar_lidar",
             ],
         ),
-        Node(
+        AffinityNode(
             package="tf2_ros",
             executable="static_transform_publisher",
             name="go2_body_to_base_link_static_tf",
@@ -207,7 +205,7 @@ def _make_runtime_nodes(context, mode: str):
                 "--child-frame-id", "base_link",
             ],
         ),
-        Node(
+        AffinityNode(
             package="fast_lio",
             executable="fastlio_mapping",
             name="fastlio_mapping",
@@ -234,7 +232,7 @@ def _make_runtime_nodes(context, mode: str):
                     "publish.map_en": not localization}] if map_path else []),
             ],
         ),
-        Node(
+        AffinityNode(
             package="go2_dds_ros2_bridge",
             executable="fast_lio_frame_correction",
             name="fast_lio_frame_correction",
@@ -248,7 +246,7 @@ def _make_runtime_nodes(context, mode: str):
                 "--body-frame", "body",
             ],
         ),
-        Node(
+        AffinityNode(
             package="go2_dds_ros2_bridge",
             executable="occupancy_2d",
             name="occupancy_2d",
@@ -262,7 +260,7 @@ def _make_runtime_nodes(context, mode: str):
             ],
             condition=IfCondition(LaunchConfiguration("occupancy")),
         ),
-        Node(
+        AffinityNode(
             package="go2_dds_ros2_bridge",
             executable="occupancy_scan",
             name="occupancy_scan",
@@ -276,7 +274,7 @@ def _make_runtime_nodes(context, mode: str):
             ],
             condition=IfCondition(LaunchConfiguration("occupancy_scan")),
         ),
-        Node(
+        AffinityNode(
             package="go2_dds_ros2_bridge",
             executable="navigation",
             name="navigation",
@@ -288,11 +286,11 @@ def _make_runtime_nodes(context, mode: str):
             ],
             condition=IfCondition(LaunchConfiguration("navigation")),
         ),
-        Node(package="go2_dds_ros2_bridge", executable="cbf_world_state",
+        AffinityNode(package="go2_dds_ros2_bridge", executable="cbf_world_state",
              name="cbf_world_state", output="screen",
              parameters=[cbf_config, {"global_frame": corrected_map_frame, "map_rear_obstacles": map_obstacles}],
              condition=IfCondition(LaunchConfiguration("cbf"))),
-        *([Node(package="go2_dds_ros2_bridge", executable="cbf_map_obstacles",
+        *([AffinityNode(package="go2_dds_ros2_bridge", executable="cbf_map_obstacles",
                 name="cbf_map_obstacles", output="screen",
                 # Small repeated NumPy matrix operations otherwise wake the full OpenBLAS pool.
                 additional_env={"OPENBLAS_NUM_THREADS": "1"},
@@ -300,10 +298,10 @@ def _make_runtime_nodes(context, mode: str):
                     LaunchConfiguration("cbf_map_obstacles_config"), {"map_path": map_path},
                 ])]
           if map_obstacles else []),
-        Node(package="go2_dds_ros2_bridge", executable="cbf_velocity_predictor",
+        AffinityNode(package="go2_dds_ros2_bridge", executable="cbf_velocity_predictor",
              name="cbf_velocity_predictor", output="screen", parameters=[cbf_config, {"cbf_mode": cbf_mode}],
              condition=IfCondition(LaunchConfiguration("cbf"))),
-        Node(
+        AffinityNode(
             package="go2_cbf_control",
             executable="cbf_control",
             name="cbf_control",
@@ -311,7 +309,7 @@ def _make_runtime_nodes(context, mode: str):
             parameters=[cbf_config, {"reserve_rear_slots": map_obstacles}],
             condition=IfCondition(LaunchConfiguration("cbf")),
         ),
-        Node(
+        AffinityNode(
             package="rviz2",
             executable="rviz2",
             name="fast_lio_rviz",
@@ -350,6 +348,7 @@ def generate_launch_description(mode: str = "odometry") -> LaunchDescription:
     return LaunchDescription(
         [
             *mode_arguments,
+            DeclareLaunchArgument("cpu_affinity", default_value="", description="CPU list for all launched nodes, including the shared IMU bridge."),
             DeclareLaunchArgument(
                 "run_mode",
                 default_value="hardware",

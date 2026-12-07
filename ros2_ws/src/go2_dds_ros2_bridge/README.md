@@ -76,7 +76,7 @@ Record both inputs and diagnostics in another sourced terminal:
 ```bash
 ros2 bag record /Odometry /fast_lio/estimator_diagnostics /fast_lio/pose_information /fast_lio/match_debug \
   /fast_lio/velocity_fusion_debug /utlidar/time_corrected/cloud \
-  /imu/data_fastlio /imu/data_fastlio_raw /odom /estimated_velocity /tf /tf_static
+  /imu/data_fastlio /imu/data_raw /odom /estimated_velocity /tf /tf_static
 ```
 
 From the sourced ROS workspace, open the Plotly viewer or rerun a bag with a
@@ -146,3 +146,21 @@ Open `rviz2` in another terminal. Set **Fixed Frame** to `map`, add a
 The velocity-control controller publishes one `rt/learned_motion` DDS sample per policy estimate. It contains the LowState millisecond `tick` captured with the policy observation, a sequence number, body-frame linear and angular velocity, and an angular-source code (`0` learned, `1` raw gyroscope fallback for linear-only policies). The `imu_bridge` maps that tick using the same clock mapping as `/imu/data_fastlio`, then publishes `/estimated_velocity` (`TwistStamped`) and `/odom` (`Odometry`) with matching ROS timestamps. The controller no longer publishes `rt/estimated_velocity` or `rt/odom` directly. Do not also launch `odom_bridge` to publish those ROS topics.
 
 `/odom` starts at zero position and identity orientation and integrates the learned linear velocity and selected angular velocity. Its pose is relative, with no global alignment. Tick repeats do not advance the pose; an input gap over 0.2 seconds skips stale integration. The policy's three-output model uses the gyroscope for angular velocity, while a six-output model uses learned angular velocity.
+
+### Shared IMU bridge and CPU affinity
+
+FAST-LIO and locomotion launches share one IMU bridge per user and ROS domain.
+Use matching DDS settings and IMU configuration in both launches. The bridge publishes
+raw `/imu/data_raw`, calibrated `/imu/data_fastlio` (uncalibrated in simulation),
+`body`-frame monitor IMU at 20 Hz, joint states, odometry and estimated velocity.
+The former `/imu/data_fastlio_raw` output is replaced by `/imu/data_raw`.
+
+FAST-LIO's `cpu_affinity:=0-3` applies to every launched node. When also running
+locomotion, set its `imu_cpu_affinity:=0-3` to match; its controller can use a
+separate CPU set. Empty affinity is unrestricted. Use CPUs available on your machine.
+
+Either launch can start first. Conflicting bridge settings report an error.
+Stopping the owner causes the other launch to start a replacement; stopping both
+stops the bridge. Failover has a startup gap and resets timestamp estimation and
+learned-motion integration, so odometry may be discontinuous. Manually started
+legacy bridges are not coordinated. A live but hung bridge is not auto-restarted.
