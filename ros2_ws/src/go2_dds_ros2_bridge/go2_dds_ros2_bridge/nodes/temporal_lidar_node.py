@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from go2_dds_ros2_bridge.argparse_compat import BooleanOptionalAction
 import math
 import sys
 from collections import deque
@@ -156,7 +157,7 @@ def parse_args() -> TemporalLidarConfig:
     parser.add_argument("--policy-hz", type=float, default=DEFAULT_POLICY_HZ)
     parser.add_argument("--processing-hz", type=float, default=DEFAULT_PROCESSING_HZ)
     parser.add_argument("--tf-wait-s", type=float, default=DEFAULT_TF_WAIT_S)
-    parser.add_argument("--pose-prediction", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--pose-prediction", action=BooleanOptionalAction, default=False)
     parser.add_argument("--pose-prediction-max-s", type=float, default=DEFAULT_POSE_PREDICTION_MAX_S)
     parser.add_argument(
         "--tf-timestamp-tolerance-s",
@@ -175,7 +176,7 @@ def parse_args() -> TemporalLidarConfig:
     parser.add_argument("--max-z-m", type=float, default=DEFAULT_MAX_Z_M)
     parser.add_argument("--max-range-m", type=float, default=DEFAULT_MAX_RANGE_M)
     parser.add_argument("--scan-age-max-s", type=float, default=DEFAULT_SCAN_AGE_MAX_S)
-    parser.add_argument("--debug-enabled", action=argparse.BooleanOptionalAction, default=DEFAULT_DEBUG_ENABLED)
+    parser.add_argument("--debug-enabled", action=BooleanOptionalAction, default=DEFAULT_DEBUG_ENABLED)
     parser.add_argument("--debug-topic-prefix", default=DEFAULT_DEBUG_TOPIC_PREFIX)
     parser.add_argument("--point-time-field", default=DEFAULT_POINT_TIME_FIELD)
     parser.add_argument("--point-time-scale-s", type=float, default=DEFAULT_POINT_TIME_SCALE_S)
@@ -188,7 +189,7 @@ def parse_args() -> TemporalLidarConfig:
     parser.add_argument("--world-bins", type=int, default=DEFAULT_WORLD_BINS)
     parser.add_argument(
         "--freeze-observation",
-        action=argparse.BooleanOptionalAction,
+        action=BooleanOptionalAction,
         default=DEFAULT_FREEZE_OBSERVATION,
         help=(
             "After four completed scans are available, freeze their projected policy observation and "

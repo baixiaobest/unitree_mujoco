@@ -48,6 +48,7 @@ structure before changing FAST-LIO tuning or calibration.
 """
 
 import argparse
+from go2_dds_ros2_bridge.argparse_compat import BooleanOptionalAction
 from collections import Counter
 import csv
 from dataclasses import dataclass
@@ -149,7 +150,7 @@ def parse_args() -> DiagnosticConfig:
     parser.add_argument("--lidar-imu-dds-topic", default=DEFAULT_LIDAR_IMU_DDS_TOPIC)
     parser.add_argument(
         "--subscribe-lidar-imu",
-        action=argparse.BooleanOptionalAction,
+        action=BooleanOptionalAction,
         default=True,
         help="Also probe the native LiDAR IMU DDS topic. Disable if the topic is unavailable.",
     )

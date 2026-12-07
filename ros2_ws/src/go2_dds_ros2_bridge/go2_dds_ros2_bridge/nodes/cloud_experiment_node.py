@@ -54,6 +54,7 @@ and a policy trained for that partial representation.
 from __future__ import annotations
 
 import argparse
+from go2_dds_ros2_bridge.argparse_compat import BooleanOptionalAction
 import math
 import sys
 from dataclasses import dataclass
@@ -256,7 +257,7 @@ def parse_args() -> ExperimentConfig:
     )
     parser.add_argument(
         "--measure-height-envelope",
-        action=argparse.BooleanOptionalAction,
+        action=BooleanOptionalAction,
         default=True,
         help=(
             "Estimate the base-frame obstacle-height visibility envelope from returned beam directions. "

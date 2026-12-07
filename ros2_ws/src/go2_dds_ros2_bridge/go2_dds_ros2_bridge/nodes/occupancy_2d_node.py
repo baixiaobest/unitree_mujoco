@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from go2_dds_ros2_bridge.argparse_compat import BooleanOptionalAction
 import sys
 from dataclasses import dataclass
 from time import time_ns
@@ -109,7 +110,7 @@ def parse_args() -> Occupancy2DConfig:
     parser.add_argument("--max-tf-age-sec", type=float, default=DEFAULT_MAX_TF_AGE_SEC)
     parser.add_argument(
         "--debug",
-        action=argparse.BooleanOptionalAction,
+        action=BooleanOptionalAction,
         default=DEFAULT_DEBUG,
     )
     parser.add_argument("--fast-hit-log-odds-increment", type=float, default=DEFAULT_FAST_HIT_LOG_ODDS_INCREMENT)

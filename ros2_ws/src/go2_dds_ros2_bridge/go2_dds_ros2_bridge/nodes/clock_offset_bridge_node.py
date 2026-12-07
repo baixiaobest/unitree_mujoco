@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from go2_dds_ros2_bridge.argparse_compat import BooleanOptionalAction
 import math
 import os
 import sys
@@ -164,13 +165,13 @@ def parse_args() -> BridgeConfig:
     )
     parser.add_argument(
         "--publish-tf",
-        action=argparse.BooleanOptionalAction,
+        action=BooleanOptionalAction,
         default=True,
         help="Publish the base_link to utlidar_lidar transform.",
     )
     parser.add_argument(
         "--filter-front-legs",
-        action=argparse.BooleanOptionalAction,
+        action=BooleanOptionalAction,
         default=True,
         help="Remove returns from the robot's front legs by masking points inside front-leg boxes in the base_link frame.",
     )
