@@ -1,7 +1,7 @@
 # Native LiDAR clock-offset bridge
 
 C++ equivalent of the Python clock-offset bridge. Fast LIO mapping and localization
-select both native bridges with `backend:=cpp`; `backend:=python` remains the default.
+select the native bridges by default; use `backend:=python` for the Python bridges.
 Topics, CLI options, QoS, frame names, time-field inference, and offset estimation
 are compatible with Python. The deprecated `--filter-alpha` option is accepted and has no effect.
 

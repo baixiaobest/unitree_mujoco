@@ -72,7 +72,7 @@ def _nodes(context):
 
 def generate_launch_description():
     args = {
-        "backend": "python", "run_mode": "hardware", "model_path": "", "policy_mode": "velocity_control",
+        "backend": "cpp", "run_mode": "hardware", "model_path": "", "policy_mode": "velocity_control",
         "device": "", "rate": "50", "kp": "30", "kd": "0.5",
         "dds_domain_id": "", "dds_interface": "", "logging": "false",
         "log_dir": str(Path.home() / ".local/share/go2_control/logs"),

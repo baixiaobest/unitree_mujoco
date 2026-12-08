@@ -8,6 +8,16 @@ import time
 from go2_dds_ros2_bridge.imu_bridge_supervisor import supervise, fingerprint
 
 
+def test_fast_lio_backend_defaults_to_cpp():
+    from launch import LaunchContext
+    from go2_dds_ros2_bridge.fast_lio_launch import generate_launch_description
+
+    for mode in ('odometry', 'mapping', 'localization'):
+        args = generate_launch_description(mode).entities
+        backend = next(arg for arg in args if getattr(arg, 'name', None) == 'backend')
+        assert ''.join(part.perform(LaunchContext()) for part in backend.default_value) == 'cpp'
+
+
 def wait_for(predicate):
     end = time.monotonic() + 6
     while time.monotonic() < end:

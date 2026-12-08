@@ -42,7 +42,7 @@ That Jetson also has a different `/usr/local/lib/libddsc.so.0` build whose Iceor
 
 ```bash
 ros2 launch go2_locomotion_controller controller.launch.py \
-  run_mode:=simulation device:=cpu \
+  backend:=python run_mode:=simulation device:=cpu \
   dds_interface:=wlo1
 
 ros2 launch go2_locomotion_controller controller.launch.py \
@@ -153,8 +153,8 @@ For timing diagnostics, launch with `GO2_CONTROL_PROFILE=1`. The controller repo
 
 ### Controller and bridge backend
 
-`backend:=python` (default) selects the existing controller and bridges.
-`backend:=cpp` selects the native hardware velocity controller and shared IMU bridge;
+`backend:=cpp` (default) selects the native hardware velocity controller and shared IMU bridge.
+Use `backend:=python` for simulation, position control, or the existing Python controller;
 Fast LIO uses the same argument for its native bridges. Both launches must use matching
 backend and IMU affinity. Stop both before changing backend.
 

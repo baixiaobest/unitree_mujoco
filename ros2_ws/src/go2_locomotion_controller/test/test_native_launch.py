@@ -29,6 +29,12 @@ def test_python_simulation_preserved(launch_module):
     nodes = module._nodes(context)
     assert nodes[1]['backend']=='python'
 
+def test_locomotion_backend_defaults_to_cpp(launch_module):
+    module, context, _ = launch_module
+    args = module.generate_launch_description().entities
+    backend = next(arg for arg in args if getattr(arg, 'name', None) == 'backend')
+    assert ''.join(part.perform(context) for part in backend.default_value) == 'cpp'
+
 @pytest.mark.parametrize('change', [{'run_mode':'simulation'}, {'policy_mode':'position_control'}])
 def test_cpp_rejects_unsupported_modes(launch_module,change):
     module, context, _ = launch_module

@@ -1,7 +1,7 @@
 # Native temporal LiDAR
 
 Part of `go2_dds_ros2_bridge`. Fast LIO mapping/localization launches select it
-with `backend:=cpp`; `backend:=python` remains the default. All nodes launched
+by default; use `backend:=python` for the Python backend. All nodes launched
 by Fast LIO use its `cpu_affinity` argument.
 
 ## Build and run
