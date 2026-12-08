@@ -108,6 +108,23 @@ Extra parameters, all optional and defaulted in
 | `ransac_iterations` | 80 | RANSAC budget (matches the Python reference) |
 | `ransac_seed` | 42 | RANSAC seed (the draw order differs from numpy) |
 
+Measured on the Jetson with the real 16.7k-voxel localization map, 10 Hz tick,
+one subscriber per cloud and `OPENBLAS_NUM_THREADS=1` as the launch sets it, over
+10 s of `/proc` sampling:
+
+| node | stationary | walking (0.3 m/s) | RSS |
+| --- | --- | --- | --- |
+| Python reference | 49.8% | 42.7% | 100 MB |
+| `cbf_map_obstacles_cpp` | **2.60%** | **4.79%** | 22 MB |
+
+The C++ node is lower while standing than while walking because the motion gate
+holds: at 0.3 m/s the 5 cm threshold trips about six times per second, so the
+walking figure is the honest worst case. About 0.9 points of the stationary
+figure are CycloneDDS threads; the rest is the main thread doing the TF lookup
+and the cloud copies for the three publishers. In the original stack (no
+subscribers, RViz not listening to the floor topic) the Python node used 66% of
+a core, most of it in the NumPy RANSAC and the unsubscribed marker.
+
 The C++ RANSAC draws a different sample stream than numpy, so the parity test
 in `go2_dds_ros2_bridge/test/test_cbf_map_cpp_parity.py` compares geometry: exact
 plane/point equality on the deterministic fixtures, and ≤0.2° normal angle,
