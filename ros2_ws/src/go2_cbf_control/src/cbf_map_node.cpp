@@ -338,10 +338,12 @@ class CbfMapNode final : public rclcpp::Node {
     params.ransac_iterations = static_cast<std::size_t>(ransac_iterations_);
     params.ransac_seed = ransac_seed_;
     has_floor_ = floor_and_rear_base(base_points_, params, workspace_, result_);
-    has_result_ = true;
+    // A failed fit retries next tick instead of waiting for the safety period,
+    // matching the Python node's per-tick retry. Failures cost ~1 ms.
+    has_result_ = has_floor_;
     cached_rotation_ = rotation;
     cached_translation_ = translation;
-    gate_.accept(translation, orientation, stamp);
+    if (has_floor_) gate_.accept(translation, orientation, stamp);
     last_recompute_ns_ = now_ns();
   }
 
