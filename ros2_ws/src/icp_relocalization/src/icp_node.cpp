@@ -84,35 +84,8 @@ public:
         this->get_parameter("pcl_type", pcl_type);
 
         publisher_ = this->create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("icp_result", 10);
-#ifdef USE_LIVOX
-        if(pcl_type == "livox")
-        {
-            lvx_cloud_sub_ = this->create_subscription<livox_ros_driver2::msg::CustomMsg>(
-                "/livox/lidar", 10, std::bind(&ICPNode::lvx_cloud_callback, this, std::placeholders::_1));
-        }
-        else
-        {
-            cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-            "/pointcloud2", rclcpp::SensorDataQoS(), std::bind(&ICPNode::cloud_callback, this, std::placeholders::_1));
-        }
-#else
-        cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-            "/pointcloud2", rclcpp::SensorDataQoS(), std::bind(&ICPNode::cloud_callback, this, std::placeholders::_1));
-#endif
         pose_sub_ = this->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
             "initialpose", 10, std::bind(&ICPNode::pose_callback, this, std::placeholders::_1));
-        if (scan_stack_size_ > 1) {
-            imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
-                imu_topic_, rclcpp::SensorDataQoS(),
-                [this](sensor_msgs::msg::Imu::SharedPtr msg) {
-                    const double stamp = stamp_sec(msg->header.stamp) - imu_time_offset_;
-                    if (!std::isfinite(stamp)) return;
-                    if (!imu_samples_.empty() && stamp <= imu_samples_.back().stamp) imu_samples_.clear();
-                    imu_samples_.push_back({stamp, Eigen::Vector3d(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z),
-                        Eigen::Vector3d(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z)});
-                    while (!imu_samples_.empty() && stamp - imu_samples_.front().stamp > 2.0) imu_samples_.pop_front();
-                });
-        }
         if (checkpoint_mapping_)
         {
             pause_pub_ = this->create_publisher<std_msgs::msg::Empty>("/checkpoint_map/pause_mapping", 10);
@@ -130,6 +103,7 @@ public:
                     if (awaiting_checkpoint_target_) {
                         awaiting_checkpoint_target_ = false;
                         initial_pose_received_ = true;
+                        start_sensor_subscriptions();
                     }
                     RCLCPP_INFO(this->get_logger(), "Updated ICP checkpoint target: %zu points", target_cloud_->size());
                 });
@@ -156,14 +130,63 @@ public:
         pcl::toROSMsg(*target_cloud_, target_cloud_msg);
         target_cloud_msg.header.stamp = this->now();
         target_cloud_msg.header.frame_id = map_frame;
-        map_pub_->publish(target_cloud_msg);
         map_timer_ = this->create_wall_timer(std::chrono::seconds(1), [this]() {
-            target_cloud_msg.header.stamp = this->now();
-            map_pub_->publish(target_cloud_msg);
+            publish_map_if_subscribed();
         });
     }
 
 private:
+    void start_sensor_subscriptions()
+    {
+        if (cloud_sub_ || imu_sub_
+#ifdef USE_LIVOX
+            || lvx_cloud_sub_
+#endif
+        ) return;
+        imu_samples_.clear();
+        scan_stack_.clear();
+        if (scan_stack_size_ > 1) {
+            imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
+                imu_topic_, rclcpp::SensorDataQoS(),
+                [this](sensor_msgs::msg::Imu::SharedPtr msg) {
+                    const double stamp = stamp_sec(msg->header.stamp) - imu_time_offset_;
+                    if (!std::isfinite(stamp)) return;
+                    if (!imu_samples_.empty() && stamp <= imu_samples_.back().stamp) imu_samples_.clear();
+                    imu_samples_.push_back({stamp, Eigen::Vector3d(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z),
+                        Eigen::Vector3d(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z)});
+                    while (!imu_samples_.empty() && stamp - imu_samples_.front().stamp > 2.0) imu_samples_.pop_front();
+                });
+        }
+#ifdef USE_LIVOX
+        if (pcl_type == "livox") {
+            lvx_cloud_sub_ = this->create_subscription<livox_ros_driver2::msg::CustomMsg>(
+                "/livox/lidar", 10, std::bind(&ICPNode::lvx_cloud_callback, this, std::placeholders::_1));
+        } else
+#endif
+        {
+            cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+                "/pointcloud2", rclcpp::SensorDataQoS(), std::bind(&ICPNode::cloud_callback, this, std::placeholders::_1));
+        }
+    }
+
+    void stop_sensor_subscriptions()
+    {
+        cloud_sub_.reset();
+        imu_sub_.reset();
+#ifdef USE_LIVOX
+        lvx_cloud_sub_.reset();
+#endif
+        imu_samples_.clear();
+        scan_stack_.clear();
+    }
+
+    void publish_map_if_subscribed()
+    {
+        if (map_pub_->get_subscription_count() == 0) return;
+        target_cloud_msg.header.stamp = this->now();
+        map_pub_->publish(target_cloud_msg);
+    }
+
     struct ImuSample {
         double stamp;
         Eigen::Vector3d gyro;
@@ -231,6 +254,8 @@ private:
 
     void stacked_cloud_callback(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
         const double stamp = stamp_sec(msg->header.stamp);
+        // Wait for IMU history before starting a newly requested stack.
+        if (scan_stack_.empty() && (imu_samples_.empty() || imu_samples_.front().stamp > stamp)) return;
         const double duration = scan_duration(*msg);
         if (!std::isfinite(duration) || msg->width * msg->height == 0) {
             reject_stack("missing or invalid per-point time field");
@@ -376,6 +401,7 @@ private:
         transformed.header = pose.header;
         transformed_cloud_pub_->publish(transformed);
         initial_pose_received_ = false;
+        stop_sensor_subscriptions();
         RCLCPP_INFO(this->get_logger(), "Five-scan ICP initialized; waiting for another /initialpose");
     }
 
@@ -454,6 +480,7 @@ private:
             transformed_cloud_msg.header.frame_id = map_frame;
             transformed_cloud_pub_->publish(transformed_cloud_msg);
             initial_pose_received_ = false;
+            stop_sensor_subscriptions();
             converged_count = 0;
             RCLCPP_INFO(this->get_logger(), "ICP initialized; waiting for another /initialpose to relocalize");
         }
@@ -470,8 +497,7 @@ private:
             transformed_cloud_pub_->publish(transformed_cloud_msg);
             RCLCPP_INFO(this->get_logger(), "ICP fitness score is higher than the threshold, no pose is published");
         }
-        target_cloud_msg.header.stamp = this->now();
-        map_pub_->publish(target_cloud_msg);
+        publish_map_if_subscribed();
     }
 
 #ifdef USE_LIVOX
@@ -549,6 +575,7 @@ private:
             transformed_cloud_msg.header.frame_id = map_frame;
             transformed_cloud_pub_->publish(transformed_cloud_msg);
             initial_pose_received_ = false;
+            stop_sensor_subscriptions();
             converged_count = 0;
             RCLCPP_INFO(this->get_logger(), "ICP initialized; waiting for another /initialpose to relocalize");
         }
@@ -580,8 +607,7 @@ private:
         transformed_cloud_msg.header.frame_id = map_frame;
         transformed_cloud_pub_->publish(transformed_cloud_msg);
         RCLCPP_INFO(this->get_logger(), "ICP fitness score is higher than the threshold, no pose is published");
-        target_cloud_msg.header.stamp = this->now();
-        map_pub_->publish(target_cloud_msg);
+        publish_map_if_subscribed();
     }
 #endif
 
@@ -600,9 +626,10 @@ private:
                                                    msg->pose.pose.position.z);
         imu_in_map.linear() = q.normalized().toRotationMatrix();
         initGuess = (imu_in_map * lidar_in_imu_).matrix();
-        scan_stack_.clear();
+        stop_sensor_subscriptions();
         initial_pose_received_ = !checkpoint_mapping_;
         awaiting_checkpoint_target_ = checkpoint_mapping_;
+        if (initial_pose_received_) start_sensor_subscriptions();
         converged_count = 0;
         const double yaw = std::atan2(imu_in_map.linear()(1, 0), imu_in_map.linear()(0, 0));
         RCLCPP_INFO(this->get_logger(), "Initial guess: \n x: %f, y: %f, z: %f, a: %f", msg->pose.pose.position.x, msg->pose.pose.position.y, msg->pose.pose.position.z, yaw);
