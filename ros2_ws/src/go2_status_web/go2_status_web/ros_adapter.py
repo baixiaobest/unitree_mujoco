@@ -18,6 +18,7 @@ from sensor_msgs.msg import Imu, JointState, Joy
 from types import SimpleNamespace
 from std_msgs.msg import UInt8
 from std_srvs.srv import Trigger
+from go2_dds_ros2_bridge_msgs.srv import SetLocomotionMode
 
 
 class MonitorRosAdapter(Node):
@@ -32,6 +33,7 @@ class MonitorRosAdapter(Node):
             raise ValueError("telemetry_rate_hz must be between 1 and 60")
         self.create_timer(1.0 / rate, self._flush_telemetry)
         self._joy_pub = self.create_publisher(Joy, "/go2/teleop/joy", 10)
+        self._mode_client = self.create_client(SetLocomotionMode, "/go2/set_locomotion_mode")
         self._test_enable = self.create_client(Trigger, "/go2/inference_test_enable")
         self._test_disable = self.create_client(Trigger, "/go2/inference_test_disable")
         self._stand = self.create_client(Trigger, "/go2/stand_up")
@@ -160,6 +162,23 @@ class MonitorRosAdapter(Node):
 
     def neutral(self):
         self.send_gamepad([0.0] * 4, [False] * 16)
+
+    async def set_mode(self, mode):
+        if not self._mode_client.service_is_ready():
+            return {"success": False, "message": "mode service unavailable"}
+        request = SetLocomotionMode.Request()
+        request.mode = mode
+        future = self._mode_client.call_async(request)
+        deadline = time.monotonic() + 3.0
+        while not future.done() and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        if not future.done():
+            return {"success": False, "message": "mode request timed out; check reported mode"}
+        try:
+            result = future.result()
+            return {"success": bool(result.success), "message": result.message}
+        except Exception as exc:
+            return {"success": False, "message": str(exc)}
 
     async def posture(self, name: str):
         client = {"emergency": self._emergency, "stand": self._stand, "lay": self._lay, "lay_override": self._lay_override, "test_enable": self._test_enable, "test_disable": self._test_disable}[name]

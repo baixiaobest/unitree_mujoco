@@ -131,12 +131,27 @@ public:
 class Commands {
   Vec target_{};
   double resample_ = -1, last_ = -1;
-  bool previous_ = false;
 
 public:
   Vec value{};
   int mode = 0;
-  void update(double now, const std::array<float, 4> &axes, bool button,
+  bool set_mode(int requested, double now, double nav_at) {
+    if (requested != 0 && requested != 1)
+      return false;
+    if (requested == mode)
+      return true;
+    if (requested == 1 && (nav_at < 0 || now - nav_at > .5))
+      return false;
+    mode = requested;
+    if (mode == 0) {
+      value = {};
+      target_ = {};
+      resample_ = -1;
+      last_ = -1;
+    }
+    return true;
+  }
+  void update(double now, const std::array<float, 4> &axes,
               bool joy_fresh, const Vec &nav, double nav_at) {
     if (resample_ < 0 || now - resample_ > .05) {
       resample_ = now;
@@ -147,10 +162,6 @@ public:
         target_[0] = target_[1] = 0;
       if (std::abs(target_[2]) < .1)
         target_[2] = 0;
-      bool pressed = joy_fresh && button;
-      if (pressed && !previous_)
-        mode = 1 - mode;
-      previous_ = pressed;
     }
     if (mode == 1 && nav_at >= 0 && now - nav_at <= .5) {
       value = nav;

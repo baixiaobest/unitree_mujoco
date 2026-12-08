@@ -1,0 +1,6 @@
+uint8 CONTROLLER=0
+uint8 NAVIGATION=1
+uint8 mode
+---
+bool success
+string message

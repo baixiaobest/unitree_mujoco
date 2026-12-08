@@ -50,7 +50,7 @@ ros2 launch go2_locomotion_controller controller.launch.py \
   dds_interface:=YOUR_ROBOT_NETWORK_INTERFACE
 ```
 
-Hardware locomotion defaults to GPU inference; simulation defaults to CPU. Override with `device:=cpu` or `device:=cuda`. Observation and command construction stay on CPU; only assembled observations and policy inputs transfer to the GPU, and policy outputs return to CPU. The default hardware DDS domain is `0`; the simulation DDS domain is `1`. `ROS_DOMAIN_ID` controls ROS discovery separately. Set `input_source:=browser` (default) for web gamepad control. `input_source:=local` uses the existing pygame controller, and is required for `policy_mode:=position_control`.
+Hardware locomotion defaults to GPU inference; simulation defaults to CPU. Override with `device:=cpu` or `device:=cuda`. Observation and command construction stay on CPU; only assembled observations and policy inputs transfer to the GPU, and policy outputs return to CPU. The default hardware DDS domain is `0`; the simulation DDS domain is `1`. `ROS_DOMAIN_ID` controls ROS discovery separately. Use `input_source:=browser` (default) for web gamepad control. The Python backend also supports `input_source:=local`, required for `policy_mode:=position_control`.
 
 ### CPU affinity
 
@@ -152,6 +152,11 @@ ros2 service call /go2/inference_test_disable std_srvs/srv/Trigger '{}'
 For timing diagnostics, launch with `GO2_CONTROL_PROFILE=1`. The controller reports five-second stage timings and CPU-to-wall ratios, including separate overrun and within-budget summaries. Compare steady walking windows; profiling does not synchronize CUDA, so GPU completion may be reflected in a later transfer measurement. Profiling is off by default. Inference test does not measure DDS motor-write time or moving-state inputs.
 
 ### Controller and bridge backend
+
+The monitor's gamepad A button and phone Switch mode button request Controller
+or Navigation mode through `/go2/set_locomotion_mode`. Navigation requires a
+fresh navigation velocity command; the displayed mode comes from the controller.
+Directly connected gamepads are supported by the Python backend only.
 
 `backend:=cpp` (default) selects the native hardware velocity controller and shared IMU bridge.
 Use `backend:=python` for simulation, position control, or the existing Python controller;

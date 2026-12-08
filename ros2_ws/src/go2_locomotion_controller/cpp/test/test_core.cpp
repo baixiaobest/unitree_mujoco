@@ -70,15 +70,27 @@ TEST(Core, Trajectories) {
 TEST(Core, Commands) {
   Commands c;
   std::array<float, 4> a{0, -1, 0, 0};
-  c.update(1, a, false, true, {}, -1);
+  c.update(1, a, true, {}, -1);
   EXPECT_NEAR(c.value[0], 1.5 * .05 / .55, 1e-6);
-  c.update(1.02, a, false, false, {}, -1);
+  c.update(1.02, a, false, {}, -1);
   EXPECT_EQ(c.value, Vec{});
-  c.update(1.1, a, true, true, {.5, .2, .1}, 1.1);
+  ASSERT_TRUE(c.set_mode(1, 1.1, 1.1));
+  c.update(1.1, a, true, {.5, .2, .1}, 1.1);
   EXPECT_EQ(c.mode, 1);
   EXPECT_EQ(c.value, (Vec{.5, .2, .1}));
-  c.update(2, a, false, true, {}, 1.1);
+  c.update(2, a, true, {}, 1.1);
   EXPECT_EQ(c.mode, 0);
+}
+TEST(Core, ExplicitModeRequestsValidateAndClearNavigation) {
+  Commands c;
+  EXPECT_FALSE(c.set_mode(7, 1, 1));
+  EXPECT_FALSE(c.set_mode(1, 1, -1));
+  EXPECT_TRUE(c.set_mode(1, 1, 1));
+  EXPECT_TRUE(c.set_mode(1, 2, 1)); // idempotent even after command age changes
+  c.value = {.5f, .2f, .1f};
+  EXPECT_TRUE(c.set_mode(0, 2, 1));
+  EXPECT_EQ(c.value, Vec{});
+  EXPECT_TRUE(c.set_mode(0, 2, -1));
 }
 TEST(Core, StateGuards) {
   State s;

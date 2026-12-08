@@ -906,6 +906,24 @@ class GameControllerPolicyHybridVelocityCommand(GameControllerVelocityCommand):
         msg.enabled = int(self._mode)
         self._mode_publisher.Write(msg)
 
+    def set_locomotion_mode(self, mode: int) -> tuple[bool, str]:
+        import time
+        if mode not in (0, 1):
+            return False, "unknown locomotion mode"
+        if mode == self._mode:
+            return True, "mode already selected"
+        if mode == LocomotionMode.POLICY:
+            with self._policy_vel_lock:
+                received = self._policy_vel_last_recv_time
+            if received is None or time.monotonic() - received > self.cfg.vel_cmd_timeout:
+                return False, "navigation command is stale"
+        else:
+            self._command.zero_()
+            self._target_command.zero_()
+        self._mode = LocomotionMode(mode)
+        self._publish_mode()
+        return True, "mode changed"
+
     def resample(self) -> None:
         super().resample()
 

@@ -19,6 +19,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import Joy
 from std_msgs.msg import UInt8
 from std_srvs.srv import Trigger
+from go2_dds_ros2_bridge_msgs.srv import SetLocomotionMode
 
 from go2_locomotion_controller.gamepad import BrowserGamepadSource
 
@@ -81,6 +82,7 @@ class ControllerNode(Node):
         self._sim = None
         self._group = ReentrantCallbackGroup()
         self.create_subscription(Joy, "/go2/teleop/joy", self._on_joy, 10)
+        self.create_service(SetLocomotionMode, "/go2/set_locomotion_mode", self._set_mode, callback_group=self._group)
         self.create_service(Trigger, "/go2/stand_up", self._stand_up, callback_group=self._group)
         self.create_service(Trigger, "/go2/emergency_damping", self._emergency_damping, callback_group=self._group)
         self.create_service(Trigger, "/go2/lay_down", self._lay_down, callback_group=self._group)
@@ -101,6 +103,12 @@ class ControllerNode(Node):
 
     def _stand_up(self, _request, response):
         return self._request_posture("stand_up", response)
+
+    def _set_mode(self, request, response):
+        if request.mode not in (request.CONTROLLER, request.NAVIGATION):
+            response.success, response.message = False, "unknown locomotion mode"
+            return response
+        return self._request_posture("mode_navigation" if request.mode == request.NAVIGATION else "mode_controller", response)
 
     def _emergency_damping(self, _request, response):
         if self._env is None:
@@ -143,9 +151,10 @@ class ControllerNode(Node):
         except queue.Full:
             response.success, response.message = False, "posture transition already pending"
             return response
-        if not request.done.wait(timeout=90.0):
+        mode_request = name.startswith("mode_")
+        if not request.done.wait(timeout=2.0 if mode_request else 90.0):
             request.cancelled = True
-            response.success, response.message = False, "posture response timed out; outcome unknown, check /go2/posture"
+            response.success, response.message = False, ("mode response timed out; check reported mode" if mode_request else "posture response timed out; outcome unknown, check /go2/posture")
             return response
         response.success, response.message = request.success, request.message
         return response
@@ -173,6 +182,13 @@ class ControllerNode(Node):
         try:
             if getattr(self._env.robot_comm, "emergency_damping", False) is True:
                 raise RuntimeError("Emergency damping latched; restart controller to recover")
+            if request.name in ("mode_controller", "mode_navigation"):
+                manager = self._env.command_manager
+                hybrid = next((item for _, item in manager.command_instances if hasattr(item, "set_locomotion_mode")), None) if manager else None
+                if hybrid is None:
+                    raise RuntimeError("velocity mode switching unavailable")
+                request.success, request.message = hybrid.set_locomotion_mode(1 if request.name == "mode_navigation" else 0)
+                return
             if request.name in ("test_enable", "test_disable"):
                 enable = request.name == "test_enable"
                 if enable and (self.config["run_mode"] != "hardware" or not self._state_fresh()

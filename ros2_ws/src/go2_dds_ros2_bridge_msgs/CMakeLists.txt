@@ -13,6 +13,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/CbfControlSnapshot.msg"
   "msg/CbfDynamicSnapshot.msg"
   "msg/TemporalLidarObservation.msg"
+  "srv/SetLocomotionMode.srv"
   DEPENDENCIES std_msgs builtin_interfaces
 )
 

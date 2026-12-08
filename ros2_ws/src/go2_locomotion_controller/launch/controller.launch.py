@@ -42,6 +42,8 @@ def _nodes(context):
     if backend == "cpp":
         if mode != "hardware" or value("policy_mode") != "velocity_control":
             raise ValueError("C++ controller supports run_mode:=hardware policy_mode:=velocity_control only")
+        if value("input_source") != "browser":
+            raise ValueError("C++ controller supports input_source:=browser only")
         from ament_index_python.packages import get_package_prefix
         executable = Path(get_package_prefix("go2_locomotion_controller")) / "lib/go2_locomotion_controller/controller_cpp"
         if not executable.is_file():
@@ -58,8 +60,9 @@ def _nodes(context):
         "logging": value("logging").lower() in ("true", "1", "yes"),
         "log_dir": value("log_dir"), "cpu_affinity": value("cpu_affinity"),
         "sim_scene_path": scene,
-        "input_source": value("input_source"),
     }
+    if backend == "python":
+        parameters["input_source"] = value("input_source")
     return [
         Node(package="go2_locomotion_controller", executable="controller_cpp" if backend == "cpp" else "controller", name="go2_locomotion_controller",
              output="screen", parameters=[parameters], sigterm_timeout="120", sigkill_timeout="130"),

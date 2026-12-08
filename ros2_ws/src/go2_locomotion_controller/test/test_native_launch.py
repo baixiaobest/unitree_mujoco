@@ -48,6 +48,12 @@ def test_cpp_requires_built_executable(launch_module):
     with pytest.raises(ValueError,match='GO2_BUILD_CPP_CONTROLLER'):
         module._nodes(context)
 
+def test_cpp_rejects_local_gamepad(launch_module):
+    module, context, _ = launch_module
+    context.launch_configurations.update(backend='cpp', input_source='local')
+    with pytest.raises(ValueError, match='input_source:=browser'):
+        module._nodes(context)
+
 def test_cpp_selects_native_bridge(launch_module):
     module, context, path = launch_module
     executable=path/'lib/go2_locomotion_controller/controller_cpp'

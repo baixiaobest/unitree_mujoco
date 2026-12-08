@@ -14,12 +14,11 @@
 #include <cstring>
 #include <ctime>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <geometry_msgs/msg/twist_stamped.hpp>
-#include <linux/joystick.h>
+#include <go2_dds_ros2_bridge_msgs/srv/set_locomotion_mode.hpp>
 #include <map>
 #include <mutex>
 #include <numeric>
@@ -30,7 +29,6 @@
 #include <std_msgs/msg/u_int8.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <thread>
-#include <unistd.h>
 namespace gc = go2_control;
 using Clock = std::chrono::steady_clock;
 static double now_s() {
@@ -38,6 +36,7 @@ static double now_s() {
 }
 using Packet = unitree_go::msg::dds_::LowCmd_;
 using Trigger = std_srvs::srv::Trigger;
+using SetMode = go2_dds_ros2_bridge_msgs::srv::SetLocomotionMode;
 struct Result {
   bool success;
   std::string message;
@@ -65,7 +64,6 @@ struct Status {
 class Controller : public rclcpp::Node {
   std::mutex input_mutex_, request_mutex_, status_mutex_, send_mutex_;
   std::array<float, 4> axes_{};
-  bool button_ = false;
   double joy_at_ = -1;
   gc::Vec nav_{};
   double nav_at_ = -1;
@@ -75,7 +73,7 @@ class Controller : public rclcpp::Node {
   std::atomic<bool> stop_{false}, ready_{false}, transport_ready_{false};
   std::atomic<bool> &emergency_ = output_.emergency;
   std::thread worker_;
-  std::string model_, device_, interface_, input_source_, affinity_, log_dir_;
+  std::string model_, device_, interface_, affinity_, log_dir_;
   int domain_;
   double rate_, kp_, kd_;
   bool logging_, profile_;
@@ -91,10 +89,10 @@ class Controller : public rclcpp::Node {
   std::unique_ptr<gc::History> history_;
   int horizon_ = 0;
   char error_[2048]{};
-  int joystick_ = -1;
   std::unique_ptr<gc::Transport> transport_;
   rclcpp::Subscription<sensor_msgs::msg::Joy>::SharedPtr joy_sub_;
   std::vector<rclcpp::Service<Trigger>::SharedPtr> services_;
+  rclcpp::Service<SetMode>::SharedPtr mode_service_;
   rclcpp::CallbackGroup::SharedPtr service_group_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr posture_pub_, mode_pub_;
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr command_pub_;
@@ -211,47 +209,6 @@ class Controller : public rclcpp::Node {
                            sizeof(error_)))
         throw std::runtime_error(error_);
   }
-  void poll_joystick() {
-    if (input_source_ != "local")
-      return;
-    if (joystick_ < 0)
-      joystick_ = open("/dev/input/js0", O_RDONLY | O_NONBLOCK);
-    if (joystick_ < 0)
-      return;
-    js_event e;
-    bool disconnected = false;
-    while (true) {
-      auto n = read(joystick_, &e, sizeof(e));
-      if (n != sizeof(e)) {
-        if (n == 0 || (n < 0 && errno != EAGAIN))
-          disconnected = true;
-        break;
-      }
-      std::lock_guard<std::mutex> l(input_mutex_);
-      int type = e.type & ~JS_EVENT_INIT;
-      if (type == JS_EVENT_AXIS) {
-        int i = e.number == 3   ? 2
-                : e.number == 4 ? 3
-                                : (e.number < 2 ? e.number : 4);
-        if (i < 4) {
-          axes_[i] = std::clamp(float(e.value) / 32767.f, -1.f, 1.f);
-          if (std::abs(axes_[i]) < .1)
-            axes_[i] = 0;
-        }
-      }
-      if (type == JS_EVENT_BUTTON && e.number == 0)
-        button_ = e.value;
-    }
-    std::lock_guard<std::mutex> l(input_mutex_);
-    if (disconnected) {
-      close(joystick_);
-      joystick_ = -1;
-      axes_ = {};
-      button_ = false;
-      joy_at_ = -1;
-    } else
-      joy_at_ = now_s();
-  }
   void update_status() {
     auto s = snapshot();
     std::lock_guard<std::mutex> l(status_mutex_);
@@ -345,7 +302,12 @@ class Controller : public rclcpp::Node {
       if (emergency_)
         throw std::runtime_error(
             "Emergency damping latched; restart controller to recover");
-      if (r->name == "test_enable" || r->name == "test_disable") {
+      if (r->name == "mode_controller" || r->name == "mode_navigation") {
+        std::lock_guard<std::mutex> lock(input_mutex_);
+        int mode = r->name == "mode_navigation" ? 1 : 0;
+        bool ok = commands_.set_mode(mode, now_s(), nav_at_);
+        result = {ok, ok ? "mode changed" : "navigation command is stale"};
+      } else if (r->name == "test_enable" || r->name == "test_disable") {
         bool enable = r->name == "test_enable";
         if (enable)
           gc::check_test_entry(s, now_s(), rollover_, laid_, standing_);
@@ -383,11 +345,10 @@ class Controller : public rclcpp::Node {
   }
   void policy_step(const gc::State &s) {
     double stage_start = profile_ ? now_s() : 0;
-    poll_joystick();
     {
       std::lock_guard<std::mutex> l(input_mutex_);
       bool fresh = joy_at_ >= 0 && now_s() - joy_at_ <= .25;
-      commands_.update(now_s(), axes_, button_, fresh, nav_, nav_at_);
+      commands_.update(now_s(), axes_, fresh, nav_, nav_at_);
     }
     stage("command_update", stage_start);
     auto frame = gc::observation(s, last_action_,
@@ -692,10 +653,12 @@ class Controller : public rclcpp::Node {
       }
       pending_ = r;
     }
-    if (future.wait_for(std::chrono::seconds(90)) !=
+    const bool mode_request = name == "mode_navigation" || name == "mode_controller";
+    if (future.wait_for(std::chrono::seconds(mode_request ? 2 : 90)) !=
         std::future_status::ready) {
       r->cancelled = true;
-      out->message = "posture response timed out; check /go2/posture";
+      out->message = mode_request ? "mode response timed out; check reported mode"
+                                  : "posture response timed out; check /go2/posture";
       return;
     }
     auto result = future.get();
@@ -765,7 +728,7 @@ class Controller : public rclcpp::Node {
     add("low_state_age_ms", age < 0 ? "unknown" : std::to_string(age * 1000));
     add("control_rate_hz", std::to_string(s.rate));
     add("control_target_rate_hz", std::to_string(rate_));
-    add("input_source", input_source_);
+    add("input_source", "ros_joy");
     add("browser_joy_fresh", boolean(joy));
     add("manual_input_active", boolean(joy));
     if (profile_) {
@@ -795,20 +758,19 @@ public:
     rate_ = declare_parameter<double>("rate", 50);
     kp_ = declare_parameter<double>("kp", 30);
     kd_ = declare_parameter<double>("kd", .5);
-    input_source_ = declare_parameter<std::string>("input_source", "browser");
     affinity_ = declare_parameter<std::string>("cpu_affinity", "");
     logging_ = declare_parameter<bool>("logging", false);
     log_dir_ = declare_parameter<std::string>("log_dir", "logs");
     declare_parameter<std::string>("sim_scene_path", "");
     if (!std::filesystem::is_regular_file(model_) || !std::isfinite(rate_) ||
         rate_ <= 0 || !std::isfinite(kp_) || kp_ < 0 || !std::isfinite(kd_) ||
-        kd_ < 0 || (input_source_ != "browser" && input_source_ != "local"))
-      throw std::runtime_error("invalid model, rate, gains or input_source");
+        kd_ < 0)
+      throw std::runtime_error("invalid model, rate or gains");
     profile_ = std::getenv("GO2_CONTROL_PROFILE") &&
                std::string(std::getenv("GO2_CONTROL_PROFILE")) == "1";
     joy_sub_ = create_subscription<sensor_msgs::msg::Joy>(
         "/go2/teleop/joy", 10, [this](sensor_msgs::msg::Joy::SharedPtr m) {
-          if (input_source_ != "browser" || m->axes.size() != 4 ||
+          if (m->axes.size() != 4 ||
               m->buttons.size() < 6)
             return;
           for (float v : m->axes)
@@ -816,7 +778,6 @@ public:
               return;
           std::lock_guard<std::mutex> l(input_mutex_);
           std::copy_n(m->axes.begin(), 4, axes_.begin());
-          button_ = m->buttons[0];
           joy_at_ = now_s();
         });
     service_group_ =
@@ -837,6 +798,20 @@ public:
           },
           rmw_qos_profile_services_default, service_group_));
     }
+    mode_service_ = create_service<SetMode>(
+        "/go2/set_locomotion_mode",
+        [this](const std::shared_ptr<SetMode::Request> req,
+               std::shared_ptr<SetMode::Response> out) {
+          if (req->mode > SetMode::Request::NAVIGATION) {
+            out->message = "unknown locomotion mode";
+            return;
+          }
+          auto result = std::make_shared<Trigger::Response>();
+          service(req->mode == SetMode::Request::NAVIGATION ? "mode_navigation"
+                                                            : "mode_controller", result);
+          out->success = result->success;
+          out->message = result->message;
+        }, rmw_qos_profile_services_default, service_group_);
     posture_pub_ = create_publisher<std_msgs::msg::UInt8>("/go2/posture", 10);
     mode_pub_ =
         create_publisher<std_msgs::msg::UInt8>("/go2/locomotion_mode", 10);
@@ -854,8 +829,6 @@ public:
       worker_.join();
     motion_.reset();
     transport_.reset();
-    if (joystick_ >= 0)
-      close(joystick_);
     go2_policy_destroy(policy_);
   }
 };

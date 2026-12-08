@@ -67,7 +67,20 @@ function App() {
   const [busy, setBusy] = useState(false);
   const gamepadSocket = useRef(null);
   const phoneAxes = useRef([0, 0, 0, 0]);
-  const modePressUntil = useRef(0);
+  const modeRef = useRef(null);
+  const modePending = useRef(false);
+  const previousA = useRef(false);
+  modeRef.current = age(data, 'mode') < 1 ? value(data, 'mode') : null;
+
+  function requestModeSwitch() {
+    const socket = gamepadSocket.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN || modePending.current || ![0, 1].includes(modeRef.current)) {
+      setControlMessage('Cannot switch mode: no fresh mode or request pending');
+      return;
+    }
+    modePending.current = true;
+    socket.send(JSON.stringify({type: 'set_mode', mode: modeRef.current === 0 ? 1 : 0}));
+  }
 
   useEffect(() => {
     const query = window.matchMedia('(orientation: landscape)');
@@ -80,7 +93,6 @@ function App() {
   useEffect(() => {
     if (controlSource === 'phone' && (tab !== 'Phone control' || !phoneLandscape)) {
       phoneAxes.current = [0, 0, 0, 0];
-      modePressUntil.current = 0;
       setWantControl(false);
     }
   }, [tab, phoneLandscape, controlSource]);
@@ -140,11 +152,16 @@ function App() {
       gamepadSocket.current = padWs;
       padWs.onmessage = event => {
         const reply = JSON.parse(event.data);
+        if (reply.type === 'mode_result') {
+          modePending.current = false;
+          setControlMessage(reply.message || (reply.success ? 'Mode changed' : 'Mode request failed'));
+          return;
+        }
         setControl(Boolean(reply.accepted));
         setControlMessage(reply.accepted ? 'Control lease active' : reply.reason || 'Control request rejected');
         if (!reply.accepted) setWantControl(false);
       };
-      padWs.onclose = () => { setControl(false); if (!stopped) { setControlMessage('Gamepad connection closed; retrying'); padRetry = setTimeout(openPad, 1000); } };
+      padWs.onclose = () => { modePending.current = false; previousA.current = false; setControl(false); if (!stopped) { setControlMessage('Gamepad connection closed; retrying'); padRetry = setTimeout(openPad, 1000); } };
     }
     openPad();
     return () => { stopped = true; clearTimeout(padRetry); padWs?.close(); gamepadSocket.current = null; setControl(false); };
@@ -158,7 +175,6 @@ function App() {
       if (controlSource === 'phone') {
         if (document.hidden || !phoneLandscape) { sendNeutral(socket); return; }
         const buttons = Array(16).fill(false);
-        buttons[0] = performance.now() < modePressUntil.current;
         socket.send(JSON.stringify({axes: phoneAxes.current, buttons}));
         return;
       }
@@ -168,7 +184,12 @@ function App() {
         sendNeutral(socket); return;
       }
       if (document.hidden) { sendNeutral(socket); return; }
-      socket.send(JSON.stringify({axes: pad.axes.slice(0, 4), buttons: pad.buttons.map(b => b.pressed)}));
+      const pressed = pad.buttons[0].pressed;
+      if (pressed && !previousA.current) requestModeSwitch();
+      previousA.current = pressed;
+      const buttons = pad.buttons.map(b => b.pressed);
+      buttons[0] = false;
+      socket.send(JSON.stringify({axes: pad.axes.slice(0, 4), buttons}));
     }, 33);
     const neutral = () => { if (gamepadSocket.current?.readyState === WebSocket.OPEN) sendNeutral(gamepadSocket.current); };
     document.addEventListener('visibilitychange', neutral);
@@ -250,7 +271,7 @@ function App() {
       <div className="phone-hud-top"><div><div className="phone-hud-kicker">GO2 / REMOTE INTERFACE</div><h2>Drive console</h2></div><div className={`phone-hud-state ${control && controlSource === 'phone' ? 'live' : ''}`}><span className="phone-hud-dot" />{control && controlSource === 'phone' ? 'CONTROL ACTIVE' : 'VIEW ONLY'}</div></div>
       <div className="phone-hud-meta"><span>LOCOMOTION <strong>{age(data, 'mode') < 1 ? modeNames[modeValue] || 'Unknown' : 'Unknown'}</strong></span><span>POSTURE <strong>{age(data, 'posture') < 1 ? postureNames[postureValue] || 'Unknown' : 'Unknown'}</strong></span></div>
       {!phoneLandscape ? <div className="phone-rotate-prompt"><span aria-hidden="true">↻</span><strong>Rotate to landscape</strong><p>Touch sticks are available in landscape orientation.</p></div> : <>
-        <div className="phone-control-actions"><button disabled={!controllerOnline} onClick={() => toggleControl('phone')}>{wantControl && controlSource === 'phone' ? 'Release control' : 'Take control'}</button><button className="secondary" disabled={!control || controlSource !== 'phone'} onClick={() => { modePressUntil.current = performance.now() + 150; }}>Switch mode</button></div>
+      <div className="phone-control-actions"><button disabled={!controllerOnline} onClick={() => toggleControl('phone')}>{wantControl && controlSource === 'phone' ? 'Release control' : 'Take control'}</button><button className="secondary" disabled={!control || controlSource !== 'phone'} onClick={requestModeSwitch}>Switch mode</button></div>
         <div className="touch-sticks"><TouchStick label="MOVE / STRAFE" onMove={(x, y) => setPhoneStick(0, x, y)} /><div className="phone-hud-center"><span>GO2</span><small>TELEOP</small></div><TouchStick label="TURN / YAW" onMove={(x, y) => setPhoneStick(2, x, y)} /></div>
         {controlMessage && <p className="phone-control-message">{controlMessage}</p>}
       </>}

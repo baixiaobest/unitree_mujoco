@@ -26,6 +26,10 @@ class FakeRosNode:
     async def posture(self, name):
         return {"success": True, "message": name}
 
+    async def set_mode(self, mode):
+        self.mode = mode
+        return {"success": True, "message": "mode changed"}
+
 
 def test_authenticated_control_and_neutral_on_disconnect():
     node = FakeRosNode()
@@ -43,7 +47,11 @@ def test_authenticated_control_and_neutral_on_disconnect():
             assert ws.receive_json()["accepted"]
             with client.websocket_connect("/ws/gamepad", headers=headers) as second:
                 assert second.receive_json()["accepted"] is False
-            ws.send_json({"axes": [0.2, 0, 0, 0], "buttons": [False] * 16})
+            ws.send_json({"axes": [0.2, 0, 0, 0], "buttons": [True] + [False] * 15})
+            ws.send_json({"type": "set_mode", "mode": 1})
+            assert ws.receive_json() == {"type": "mode_result", "success": True, "message": "mode changed"}
+            assert node.mode == 1
+            assert node.last[1][0] is False
         assert node.last == ([0] * 4, [False] * 16)
 
 

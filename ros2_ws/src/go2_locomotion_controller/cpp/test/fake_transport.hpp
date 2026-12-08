@@ -12,11 +12,18 @@
 namespace go2_control {
 class Transport {
   std::mutex mutex_;
+  std::function<void(Vec)> nav_;
 
 public:
-  Transport(int, const std::string &, std::function<void(Vec)>,
-            std::function<void(bool)>) {}
+  Transport(int, const std::string &, std::function<void(Vec)> nav,
+            std::function<void(bool)>) : nav_(std::move(nav)) {}
   State state() {
+    if (auto path = std::getenv("GO2_FAKE_NAV")) {
+      std::ifstream nav_file(path);
+      Vec velocity{};
+      if (nav_file >> velocity[0] >> velocity[1] >> velocity[2])
+        nav_(velocity);
+    }
     State s;
     int tipped = 0;
     float age = 0, speed = 0;

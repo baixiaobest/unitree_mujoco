@@ -115,6 +115,13 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
             control_owner = ws
         try:
             await ws.send_json({"accepted": True})
+            mode_task = None
+            async def set_mode(mode):
+                result = await runtime.node.set_mode(mode)
+                try:
+                    await ws.send_json({"type": "mode_result", **result})
+                except (WebSocketDisconnect, ConnectionClosed, RuntimeError, OSError):
+                    pass
             while True:
                 if not authorized(session):
                     break
@@ -126,7 +133,18 @@ def create_app(operator_token: str, static_dir: Path, runtime: RosRuntime) -> Fa
                     break
                 if not isinstance(sample, dict):
                     break
-                runtime.node.send_gamepad(sample.get("axes"), sample.get("buttons"))
+                if sample.get("type") == "set_mode":
+                    mode = sample.get("mode")
+                    if type(mode) is not int or mode not in (0, 1) or (mode_task and not mode_task.done()):
+                        await ws.send_json({"type": "mode_result", "success": False, "message": "invalid or pending mode request"})
+                    else:
+                        mode_task = asyncio.create_task(set_mode(mode))
+                else:
+                    buttons = sample.get("buttons")
+                    if isinstance(buttons, list) and buttons:
+                        buttons = list(buttons)
+                        buttons[0] = False
+                    runtime.node.send_gamepad(sample.get("axes"), buttons)
         except (WebSocketDisconnect, ConnectionClosed, OSError, ValueError, TypeError):
             pass
         finally:
