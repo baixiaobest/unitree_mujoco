@@ -16,6 +16,9 @@ cbf_map_obstacles:
     # Stop publishing map candidates when localized odometry is stale.
     max_pose_age_s: 0.2
     # --- native node only (cbf_map_obstacles_cpp) -----------------------------
+    # Limit the complete PCD file before decoding (256 MiB). Decoded points and
+    # voxel indexing require additional memory; increase for larger maps.
+    max_map_file_bytes: 268435456
     # Reuse the cached floor plane and rear set until the pose moved this far or
     # turned this much. Publishing stays decoupled: /cbf/map_rear_obstacles is
     # still refreshed every tick because cbf_world_state drops stamps older than

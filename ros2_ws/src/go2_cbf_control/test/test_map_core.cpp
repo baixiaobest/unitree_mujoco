@@ -79,12 +79,71 @@ TEST(MapCorePcd, Ascii) {
   std::remove(path.c_str());
 }
 
+TEST(MapCorePcd, DenseBinaryMapCanBeDownsampledBeforeLocalProcessing) {
+  const std::string path = temp_path("dense_binary");
+  // A 12 MiB raw map can contain over a million returns while reducing to
+  // just one voxel. The Python loader accepts this valid PCD.
+  constexpr std::size_t count = (1u << 20) + 1;
+  {
+    std::ofstream stream(path, std::ios::binary);
+    ASSERT_TRUE(stream.good());
+    stream << "FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nWIDTH "
+           << count << "\nHEIGHT 1\nPOINTS " << count << "\nDATA binary\n";
+    const float xyz[3] = {0.01f, 0.02f, -0.3f};
+    for (std::size_t index = 0; index < count; ++index) {
+      stream.write(reinterpret_cast<const char *>(xyz), sizeof(xyz));
+    }
+  }
+  // Remove the fixture even when the loader throws.
+  try {
+    const auto points = go2_cbf_control::load_pcd_xyz(path);
+    EXPECT_EQ(points.size(), count);
+    EXPECT_EQ(go2_cbf_control::voxel_downsample(points, 0.1).size(), 1u);
+  } catch (...) {
+    std::remove(path.c_str());
+    throw;
+  }
+  std::remove(path.c_str());
+}
+
 TEST(MapCorePcd, RejectsMultiCountField) {
   const std::string path = temp_path("count");
   write_file(path,
              "FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 2 1\nPOINTS 1\nDATA ascii\n"
              "1 2 3\n");
   EXPECT_THROW(go2_cbf_control::load_pcd_xyz(path), std::runtime_error);
+  std::remove(path.c_str());
+}
+
+TEST(MapCorePcd, FileByteLimitIsConfigurableAndInclusive) {
+  const std::string path = temp_path("byte_limit");
+  for (const std::string mode : {"ascii", "binary"}) {
+    std::string contents = "FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nPOINTS 1\nDATA " + mode + "\n";
+    if (mode == "ascii") {
+      contents += "1 2 3\n";
+    } else {
+      const float xyz[3] = {1, 2, 3};
+      contents.append(reinterpret_cast<const char *>(xyz), sizeof(xyz));
+    }
+    write_file(path, contents);
+    EXPECT_THROW(go2_cbf_control::load_pcd_xyz(path, contents.size() - 1), std::runtime_error);
+    EXPECT_EQ(go2_cbf_control::load_pcd_xyz(path, contents.size()).size(), 1u);
+    EXPECT_THROW(go2_cbf_control::load_pcd_xyz(path, 0), std::runtime_error);
+  }
+  std::remove(path.c_str());
+}
+
+TEST(MapCorePcd, RejectsInvalidBinarySizesBeforeAllocation) {
+  const std::string path = temp_path("invalid_size");
+  for (const std::string count : {"2", "-1", "9223372036854775807"}) {
+    // Two points with only one point's payload is truncated. The huge count
+    // overflows count * point_step; neither may trigger a header-sized reserve.
+    std::string contents = "FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nPOINTS " + count + "\nDATA binary\n";
+    const float xyz[3] = {1, 2, 3};
+    contents.append(reinterpret_cast<const char *>(xyz), sizeof(xyz));
+    write_file(path, contents);
+    EXPECT_THROW(go2_cbf_control::load_pcd_xyz(path), std::runtime_error);
+  }
   std::remove(path.c_str());
 }
 

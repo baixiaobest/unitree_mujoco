@@ -32,7 +32,7 @@
 namespace go2_cbf_control {
 
 inline constexpr std::size_t kMapRearBins = 64;
-inline constexpr std::size_t kMaxFloorFitPoints = 1u << 20;
+inline constexpr std::size_t kDefaultMaxMapFileBytes = 256u * 1024u * 1024u;
 
 // ---------------------------------------------------------------------------
 // PCD reader (load_pcd_xyz)
@@ -107,7 +107,9 @@ inline PcdHeader read_pcd_header(std::ifstream & stream) {
       }
     } else if (key == "POINTS") {
       if (tokens.size() > 1) {
-        points = static_cast<std::size_t>(std::stoll(tokens[1]));
+        const auto declared_points = std::stoll(tokens[1]);
+        if (declared_points < 0) throw std::runtime_error("Invalid negative PCD POINTS");
+        points = static_cast<std::size_t>(declared_points);
         have_points = true;
       }
     } else if (key == "DATA") {
@@ -261,9 +263,19 @@ inline double quantile_035(const std::vector<double> & values) {
 
 }  // namespace detail
 
-inline std::vector<Eigen::Vector3d> load_pcd_xyz(const std::string & path) {
+inline std::vector<Eigen::Vector3d> load_pcd_xyz(
+  const std::string & path, const std::size_t max_map_file_bytes = kDefaultMaxMapFileBytes) {
   std::ifstream stream(path, std::ios::binary);
   if (!stream) throw std::runtime_error("Cannot open PCD file: " + path);
+  stream.seekg(0, std::ios::end);
+  const auto file_end = stream.tellg();
+  if (file_end < 0) throw std::runtime_error("Cannot determine PCD file size");
+  const auto file_bytes = static_cast<uint64_t>(file_end);
+  if (max_map_file_bytes == 0 || file_bytes > max_map_file_bytes) {
+    throw std::runtime_error("PCD file exceeds max_map_file_bytes (" +
+                             std::to_string(max_map_file_bytes) + "): " + path);
+  }
+  stream.seekg(0, std::ios::beg);
   const detail::PcdHeader header = detail::read_pcd_header(stream);
   const auto find_field = [&header](const char * name) -> int {
     for (std::size_t index = 0; index < header.fields.size(); ++index) {
@@ -285,12 +297,19 @@ inline std::vector<Eigen::Vector3d> load_pcd_xyz(const std::string & path) {
   }
 
   std::vector<Eigen::Vector3d> points;
-  points.reserve(header.count);
   if (header.data_mode == "binary") {
-    if (header.count > kMaxFloorFitPoints) {
-      throw std::runtime_error("PCD is implausibly large");
+    if (header.point_step == 0 ||
+        header.count > std::numeric_limits<std::size_t>::max() / header.point_step) {
+      throw std::runtime_error("PCD binary payload size overflows");
     }
     const std::size_t bytes = header.count * header.point_step;
+    if (header.data_offset > file_bytes || bytes > file_bytes - header.data_offset) {
+      throw std::runtime_error("Truncated PCD binary payload");
+    }
+    if (bytes > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max())) {
+      throw std::runtime_error("PCD binary payload exceeds stream read limit");
+    }
+    points.reserve(header.count);
     std::vector<uint8_t> buffer(bytes);
     stream.read(reinterpret_cast<char *>(buffer.data()), static_cast<std::streamsize>(bytes));
     if (static_cast<std::size_t>(stream.gcount()) != bytes) throw std::runtime_error("Truncated PCD");

@@ -65,6 +65,11 @@ class CbfMapNode final : public rclcpp::Node {
   : rclcpp::Node("cbf_map_obstacles"),
     tf_buffer_(this->get_clock(), tf2::durationFromSec(kMapFrameLookupCacheSeconds)) {
     const std::string map_path = declare_parameter("map_path", std::string());
+    const int64_t max_map_file_bytes = declare_parameter<int64_t>(
+      "max_map_file_bytes", static_cast<int64_t>(kDefaultMaxMapFileBytes));
+    if (max_map_file_bytes <= 0) {
+      throw std::invalid_argument("max_map_file_bytes must be positive");
+    }
     map_obstacle_range_m_ = declare_parameter("map_obstacle_range_m", 3.0);
     map_voxel_m_ = declare_parameter("map_voxel_m", 0.1);
     min_obstacle_height_m_ = declare_parameter("min_obstacle_height_m", 0.12);
@@ -86,7 +91,8 @@ class CbfMapNode final : public rclcpp::Node {
     }
     validate_parameters();
 
-    map_points_ = voxel_downsample(load_pcd_xyz(map_path), map_voxel_m_);
+    map_points_ = voxel_downsample(
+      load_pcd_xyz(map_path, static_cast<std::size_t>(max_map_file_bytes)), map_voxel_m_);
     if (map_points_.empty()) {
       throw std::invalid_argument("CBF map has no finite XYZ points");
     }

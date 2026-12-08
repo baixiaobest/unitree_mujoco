@@ -99,6 +99,7 @@ Extra parameters, all optional and defaulted in
 
 | parameter | default | meaning |
 | --- | --- | --- |
+| `max_map_file_bytes` | 268435456 (256 MiB) | maximum complete PCD file size before decoding; decoded points and voxel indexing require additional RAM |
 | `recompute_translation_m` | 0.05 | pose translation that invalidates the cache |
 | `recompute_rotation_deg` | 2.0 | attitude change that invalidates the cache |
 | `max_recompute_period_s` | 1.0 | safety refresh when the motion gate never trips |
