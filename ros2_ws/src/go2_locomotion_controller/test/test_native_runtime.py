@@ -31,8 +31,12 @@ def runtime(tmp_path, request):
     env = dict(os.environ, GO2_FAKE_STATE=str(state), GO2_FAKE_PACKETS=str(packets))
     os.environ['ROS_DOMAIN_ID'] = str(120 + os.getpid()%50)
     env['ROS_DOMAIN_ID'] = os.environ['ROS_DOMAIN_ID']
-    env['ROS_LOCALHOST_ONLY'] = '1'
-    os.environ['ROS_LOCALHOST_ONLY'] = '1'
+    # Foxy's Cyclone RMW translates localhost-only to an interface named
+    # 'localhost', rejected by SDK-compatible CycloneDDS 0.10. Isolate by
+    # ROS domain instead on Foxy; the transport remains compile-time fake.
+    local_only = '0' if os.environ.get('ROS_DISTRO') == 'foxy' else '1'
+    env['ROS_LOCALHOST_ONLY'] = local_only
+    os.environ['ROS_LOCALHOST_ONLY'] = local_only
     context = rclpy.context.Context()
     rclpy.init(context=context)
     node = rclpy.create_node('native_controller_test', context=context)
