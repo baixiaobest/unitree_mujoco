@@ -40,6 +40,28 @@ translation is included; a nonidentity rotation on that static edge is rejected.
 Raw FAST-LIO pose must be `camera_init` / child `body`; velocity must be a
 three-component physical linear velocity of the base, expressed in `base_link`.
 
+## Native world-state node
+
+`cbf_world_state` is implemented twice. The Python node lives in
+`go2_dds_ros2_bridge` and remains the reference implementation for
+`backend:=python`. The native node lives in this package as
+`cbf_world_state_cpp` (`src/cbf_world_node.cpp`, pure geometry in
+`include/go2_cbf_control/world_core.hpp`) and is selected by `backend:=cpp`.
+Both publish the same topics with the same frames, timestamps, session IDs and
+failure reasons; the controller does not know which one is running.
+
+The native node keeps received scans by shared pointer, reuses its snapshot and
+world-scan messages, transforms each capture into a stack buffer, and only
+publishes `/cbf/world_scan` when something subscribes (the predictor does this
+in dynamic mode only). It also deduplicates `/cbf/snapshot` by content
+(`publish_on_change`, default true): the evaluated timestamp is
+`min(newest pose, newest velocity, now)` and the pose stream is 10 Hz, so most
+100 Hz ticks produce a byte-identical snapshot. Skipping those publications
+removes roughly five sixths of the snapshot traffic without changing the
+controller, which ages a snapshot from `header.stamp`, not from arrival time.
+Set `publish_on_change:=false` to restore the Python node's publish-every-tick
+behavior.
+
 ## Time contract
 
 The snapshot is evaluated at the newest velocity sample for which pose history
@@ -49,7 +71,7 @@ runs at 100 Hz and the QP at 50 Hz. There is no pose extrapolation to wall time.
 
 The separate limits in `config/cbf_control.yaml` are:
 
-- Robot state age: 100 ms maximum.
+- Robot state age: 200 ms maximum.
 - Pose/velocity interpolation gap: 100 ms maximum, only when interpolation is required.
 - Scan age: 500 ms maximum from `scan_start`, not from publication time.
 

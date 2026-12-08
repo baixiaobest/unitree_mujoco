@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 project(go2_cbf_control)
 
+# Match the native bridge packages: an unset build type silently disables -O3,
+# which matters for the 5 ms QP budget and the 100 Hz world-state tick.
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(geometry_msgs REQUIRED)
@@ -8,6 +14,9 @@ find_package(sensor_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(tf2_ros REQUIRED)
 find_package(go2_dds_ros2_bridge_msgs REQUIRED)
 find_package(Eigen3 REQUIRED)
 
@@ -34,7 +43,15 @@ target_link_libraries(cbf_control osqpstatic Eigen3::Eigen)
 ament_target_dependencies(cbf_control
   rclcpp geometry_msgs sensor_msgs visualization_msgs diagnostic_msgs std_msgs go2_dds_ros2_bridge_msgs)
 
-install(TARGETS cbf_control DESTINATION lib/${PROJECT_NAME})
+add_executable(cbf_world_state_cpp src/cbf_world_node.cpp)
+target_compile_features(cbf_world_state_cpp PRIVATE cxx_std_17)
+target_include_directories(cbf_world_state_cpp PRIVATE include)
+target_link_libraries(cbf_world_state_cpp Eigen3::Eigen)
+ament_target_dependencies(cbf_world_state_cpp
+  rclcpp geometry_msgs nav_msgs sensor_msgs std_msgs std_srvs tf2_ros go2_dds_ros2_bridge_msgs)
+target_compile_options(cbf_world_state_cpp PRIVATE -Wall -Wextra -ffp-contract=off)
+
+install(TARGETS cbf_control cbf_world_state_cpp DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 install(FILES README.md VALIDATION.md DESTINATION share/${PROJECT_NAME})
 
@@ -48,6 +65,12 @@ if(BUILD_TESTING)
   if(TARGET test_cbf_math)
     target_compile_features(test_cbf_math PRIVATE cxx_std_17)
     target_include_directories(test_cbf_math PRIVATE include)
+  endif()
+  ament_add_gtest(test_world_core test/test_world_core.cpp)
+  if(TARGET test_world_core)
+    target_compile_features(test_world_core PRIVATE cxx_std_17)
+    target_include_directories(test_world_core PRIVATE include)
+    target_link_libraries(test_world_core Eigen3::Eigen)
   endif()
 endif()
 

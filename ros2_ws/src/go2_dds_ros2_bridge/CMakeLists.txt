@@ -237,6 +237,10 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_cbf_map test/test_cbf_map.py)
   ament_add_pytest_test(test_cbf_world_ros test/test_cbf_world_ros.py
     ENV ROS_DOMAIN_ID=187 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 60)
+  ament_add_pytest_test(test_cbf_world_cpp_parity test/test_cbf_world_cpp_parity.py
+    ENV PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 60)
+  ament_add_pytest_test(test_cbf_world_cpp_ros test/test_cbf_world_cpp_ros.py
+    ENV ROS_DOMAIN_ID=185 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 90)
   ament_add_pytest_test(test_temporal_lidar_processing test/test_temporal_lidar_processing.py)
   ament_add_pytest_test(test_cbf_dynamic test/test_cbf_dynamic.py)
   ament_add_pytest_test(test_joint_state_bridge test/test_joint_state_bridge.py)

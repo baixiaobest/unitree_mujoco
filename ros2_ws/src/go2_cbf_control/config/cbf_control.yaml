@@ -70,3 +70,6 @@ cbf_world_state:
     max_state_age_s: 0.20
     max_interpolation_gap_s: 0.10
     scan_timeout_s: 0.50
+    # Skip byte-identical snapshots. The evaluated timestamp advances with the
+    # 10 Hz pose stream, so most 100 Hz ticks would republish the same content.
+    publish_on_change: true
