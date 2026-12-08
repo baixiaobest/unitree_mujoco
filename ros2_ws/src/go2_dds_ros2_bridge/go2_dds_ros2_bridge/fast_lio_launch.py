@@ -274,7 +274,7 @@ def _make_runtime_nodes(context, mode: str):
         ),
         AffinityNode(
             package="go2_dds_ros2_bridge",
-            executable="navigation",
+            executable="navigation_cpp" if backend == "cpp" else "navigation",
             name="navigation",
             output="screen",
             parameters=[_node_parameters(navigation_config, "navigation", {

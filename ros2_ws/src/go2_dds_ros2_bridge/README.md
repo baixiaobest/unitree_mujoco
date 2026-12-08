@@ -170,7 +170,9 @@ legacy bridges are not coordinated. A live but hung bridge is not auto-restarted
 ### Bridge backend
 
 Launch with `backend:=cpp` (default) or `backend:=python`. This selects the shared
-IMU bridge and, in Fast LIO launches, the clock-offset and temporal LiDAR nodes.
+IMU bridge and, in Fast LIO launches, the clock-offset, temporal LiDAR and navigation nodes.
+The native navigation build also requires PyTorch headers and libraries from the selected Python interpreter.
+Set `torch_threads` and `profile` in the navigation parameters to control PyTorch CPU threads and optional timing logs.
 All native backends are built inside `go2_dds_ros2_bridge`.
 Both locomotion and Fast LIO launches must select the
 same backend and bridge affinity. Stop both launches before changing backend.
