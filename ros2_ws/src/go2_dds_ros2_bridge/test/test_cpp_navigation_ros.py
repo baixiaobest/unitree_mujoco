@@ -109,7 +109,15 @@ torch.jit.trace(Policy().eval(), torch.zeros((1,1038))).save(sys.argv[1])
 
     value = Rig()
     try:
-        value.spin(2.0, lambda: value.send())
+        if paused_clock:
+            value.spin(2.0, lambda: value.send())
+        else:
+            deadline = time.monotonic() + 20.0
+            while not value.values and time.monotonic() < deadline:
+                value.spin(0.2, lambda: value.send())
+            if not value.values:
+                log.flush()
+                pytest.fail('navigation produced no output: ' + Path(log.name).read_text())
         yield value
     finally:
         proc.send_signal(signal.SIGINT)
