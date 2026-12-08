@@ -1,24 +1,38 @@
-"""ROS-only data and command adapter for the web monitor."""
+"""ROS-only data and command adapter for the web monitor.
+
+The telemetry fan-in happens in C++ (`monitor_aggregator_cpp`): this node keeps
+one 10 Hz subscription to `/go2/monitor/status` instead of one subscription per
+monitored topic. On the Jetson the Python-side fan-in was the single largest
+cost of this process (~35% of a core: rclpy pays a deserialisation and an
+executor wakeup per message).
+
+`/go2/teleop/joy` is publish-only here. The locomotion controller is the real
+consumer, so the adapter records the message it just published as its own
+`controller_input` state instead of subscribing to its own output. The
+consumer-side delivery evidence lives in the controller diagnostics
+(`browser_joy_fresh`), which the UI already renders.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import math
-import os
 import threading
 import time
 
 import rclpy
-from diagnostic_msgs.msg import DiagnosticArray
-from geometry_msgs.msg import TwistStamped
-from nav_msgs.msg import Odometry
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
-from sensor_msgs.msg import Imu, JointState, Joy
-from types import SimpleNamespace
-from std_msgs.msg import UInt8
+from sensor_msgs.msg import Joy
 from std_srvs.srv import Trigger
+from go2_dds_ros2_bridge_msgs.msg import MonitorStatus
 from go2_dds_ros2_bridge_msgs.srv import SetLocomotionMode
+
+MONITOR_TOPIC = "/go2/monitor/status"
+JOY_TOPIC = "/go2/teleop/joy"
+AGGREGATE_TIMEOUT_S = 1.0
+CONTROLLER_TIMEOUT_S = 1.0
+SERVICE_REFRESH_S = 1.0
 
 
 class MonitorRosAdapter(Node):
@@ -26,13 +40,10 @@ class MonitorRosAdapter(Node):
         super().__init__("go2_status_web")
         self._lock = threading.Lock()
         self._latest = {}
-        self._pending = {}
-        self.declare_parameter("telemetry_rate_hz", float(os.environ.get("GO2_MONITOR_TELEMETRY_HZ", "20")))
-        rate = float(self.get_parameter("telemetry_rate_hz").value)
-        if not math.isfinite(rate) or not 1.0 <= rate <= 60.0:
-            raise ValueError("telemetry_rate_hz must be between 1 and 60")
-        self.create_timer(1.0 / rate, self._flush_telemetry)
-        self._joy_pub = self.create_publisher(Joy, "/go2/teleop/joy", 10)
+        self._service_ready = {"stand": False, "lay": False}
+        self._last_aggregate_at = 0.0
+        self.create_timer(SERVICE_REFRESH_S, self._refresh_service_ready)
+        self._joy_pub = self.create_publisher(Joy, JOY_TOPIC, 10)
         self._mode_client = self.create_client(SetLocomotionMode, "/go2/set_locomotion_mode")
         self._test_enable = self.create_client(Trigger, "/go2/inference_test_enable")
         self._test_disable = self.create_client(Trigger, "/go2/inference_test_disable")
@@ -40,56 +51,52 @@ class MonitorRosAdapter(Node):
         self._lay_override = self.create_client(Trigger, "/go2/lay_down_override")
         self._lay = self.create_client(Trigger, "/go2/lay_down")
         self._emergency = self.create_client(Trigger, "/go2/emergency_damping")
-        for msg_type, topic, key, converter in (
-            (UInt8, "/go2/posture", "posture", lambda m: int(m.data)),
-            (UInt8, "/go2/locomotion_mode", "mode", lambda m: int(m.data)),
-            (JointState, "/joint_states", "joints", self._joint_state),
-            (Imu, os.environ.get("GO2_MONITOR_IMU_TOPIC", "/go2/monitor/imu"), "imu", self._imu),
-            (Odometry, "/odom", "odom", self._odom),
-            (TwistStamped, "/go2/active_cmd_vel", "active_command", self._twist),
-            (Joy, "/go2/teleop/joy", "controller_input", self._joy),
-            (TwistStamped, "/cmd_vel", "navigation_command", self._twist),
-            (DiagnosticArray, "/diagnostics", "diagnostics", self._diagnostics),
-            (DiagnosticArray, "/cbf/status", "cbf_status", self._diagnostics),
-        ):
-            self.create_subscription(msg_type, topic, self._receive_latest(key, converter), 1)
+        self.create_subscription(MonitorStatus, MONITOR_TOPIC, self._on_monitor_status, 1)
 
-    def _receive_latest(self, key, converter):
-        def receive(message):
-            received_at = time.time()
-            if key in ("diagnostics", "cbf_status"):
-                # Preserve distinct components even when several publishers share a topic.
-                pending = self._pending.setdefault(key, (converter, {}))[1]
-                for status in message.status:
-                    pending[status.name] = (status, received_at)
-            else:
-                self._pending[key] = (converter, message, received_at)
-        return receive
+    # -- telemetry ---------------------------------------------------------
 
-    def _flush_telemetry(self):
-        pending, self._pending = self._pending, {}
-        for key, item in pending.items():
-            if key in ("diagnostics", "cbf_status"):
-                converter, entries = item
-                for status, received_at in entries.values():
-                    self._callback(key, converter)(SimpleNamespace(status=[status]), received_at)
-            else:
-                converter, message, received_at = item
-                self._callback(key, converter)(message, received_at)
+    @staticmethod
+    def _seconds(stamp):
+        return stamp.sec + stamp.nanosec * 1e-9
 
-    def _callback(self, key, converter):
-        def receive(message, received_at=None):
-            received_at = time.time() if received_at is None else received_at
-            value = converter(message)
-            with self._lock:
-                if key in ("diagnostics", "cbf_status"):
-                    for entry in value:
-                        entry["received_at"] = received_at
-                    previous = self._latest.get(key, {}).get("value", [])
-                    value = value + [entry for entry in previous
-                                     if entry["name"] not in {item["name"] for item in value}]
-                self._latest[key] = {"value": value, "received_at": received_at}
-        return receive
+    @staticmethod
+    def _present(stamp):
+        return stamp.sec != 0 or stamp.nanosec != 0
+
+    def _store(self, key, stamp, value):
+        self._latest[key] = {"value": value, "received_at": self._seconds(stamp)}
+
+    def _on_monitor_status(self, message):
+        """Translate the aggregate into the JSON fields the browser already reads.
+
+        A zero stamp means the aggregator never received that key; leaving it
+        absent keeps the UI on "Stale" instead of inventing a 1970 timestamp.
+        """
+        received_at = time.time()
+        with self._lock:
+            self._last_aggregate_at = received_at
+            if self._present(message.posture_stamp):
+                self._store("posture", message.posture_stamp, int(message.posture))
+            if self._present(message.mode_stamp):
+                self._store("mode", message.mode_stamp, int(message.mode))
+            if self._present(message.joints_stamp):
+                self._store("joints", message.joints_stamp, self._joint_state(message.joints))
+            if self._present(message.imu_stamp):
+                self._store("imu", message.imu_stamp, self._imu(message.imu))
+            if self._present(message.odom_stamp):
+                self._store("odom", message.odom_stamp, self._odom(message.odom))
+            if self._present(message.active_command_stamp):
+                self._store("active_command", message.active_command_stamp,
+                            self._twist(message.active_command))
+            if self._present(message.navigation_command_stamp):
+                self._store("navigation_command", message.navigation_command_stamp,
+                            self._twist(message.navigation_command))
+            if self._present(message.diagnostics_stamp):
+                self._store("diagnostics", message.diagnostics_stamp,
+                            [self._status(entry) for entry in message.diagnostics])
+            if self._present(message.cbf_status_stamp):
+                self._store("cbf_status", message.cbf_status_stamp,
+                            [self._status(entry) for entry in message.cbf_status])
 
     @staticmethod
     def _joint_state(msg):
@@ -116,33 +123,61 @@ class MonitorRosAdapter(Node):
     def _joy(msg):
         return {"axes": list(msg.axes), "buttons": list(msg.buttons)}
 
-    @staticmethod
-    def _diagnostics(msg):
-        return [{"name": status.name,
-                 "level": int.from_bytes(status.level, "little") if isinstance(status.level, bytes) else int(status.level),
-                 "message": status.message,
-                 "values": {entry.key: entry.value for entry in status.values}}
-                for status in msg.status]
+    @classmethod
+    def _status(cls, entry):
+        status = entry.status
+        level = status.level
+        return {"name": status.name,
+                "level": int.from_bytes(level, "little") if isinstance(level, bytes) else int(level),
+                "message": status.message,
+                "values": {item.key: item.value for item in status.values},
+                "received_at": cls._seconds(entry.received_at)}
+
+    def _refresh_service_ready(self):
+        # rcl graph queries belong in the ROS thread; snapshot() runs on the
+        # asyncio thread and must not make them at 10 Hz per browser tab.
+        ready = {"stand": self._stand.service_is_ready(), "lay": self._lay.service_is_ready()}
+        with self._lock:
+            self._service_ready = ready
+
+    def _record_controller_input(self, message):
+        with self._lock:
+            self._latest["controller_input"] = {"value": self._joy(message),
+                                                "received_at": time.time()}
+
+    # -- web ---------------------------------------------------------------
 
     def snapshot(self):
         with self._lock:
             latest = dict(self._latest)
+            services = dict(self._service_ready)
+            aggregate_at = self._last_aggregate_at
         now = time.time()
+        aggregator_alive = now - aggregate_at < AGGREGATE_TIMEOUT_S
         diagnostics = latest.get("diagnostics", {})
         controller = next((item for item in diagnostics.get("value", [])
                            if item["name"] == "go2_locomotion_controller"), None)
-        controller_fresh = controller is not None and now - controller.get("received_at", 0) < 1.0
+        controller_fresh = controller is not None and now - controller.get("received_at", 0) < CONTROLLER_TIMEOUT_S
         controller_connected = controller_fresh
         robot_connected = (controller_connected and controller["level"] == 0
                            and controller["values"].get("low_state_fresh") == "True")
+        if not aggregator_alive:
+            reason = "Monitor aggregator silent; check monitor_aggregator_cpp"
+        elif not controller_connected:
+            reason = "Controller diagnostics missing/stale"
+        elif controller["level"] != 0:
+            reason = controller["message"]
+        elif not robot_connected:
+            reason = "Robot LowState missing/stale"
+        else:
+            reason = "Receiving robot state"
         latest["connection"] = {
             "controller": controller_connected,
             "robot": robot_connected,
-            "stand_service": self._stand.service_is_ready(),
-            "lay_service": self._lay.service_is_ready(),
-            "reason": ("Controller diagnostics missing/stale" if not controller_connected else
-                       controller["message"] if controller["level"] != 0 else
-                       "Robot LowState missing/stale" if not robot_connected else "Receiving robot state"),
+            "aggregator": aggregator_alive,
+            "stand_service": services["stand"],
+            "lay_service": services["lay"],
+            "reason": reason,
         }
         return latest
 
@@ -159,6 +194,7 @@ class MonitorRosAdapter(Node):
         msg.axes = [float(value) for value in axes]
         msg.buttons = [int(value) for value in buttons]
         self._joy_pub.publish(msg)
+        self._record_controller_input(msg)
 
     def neutral(self):
         self.send_gamepad([0.0] * 4, [False] * 16)

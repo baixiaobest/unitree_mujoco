@@ -124,8 +124,14 @@ mkdir -p "$HOME/.config/go2-monitor"
 test -s "$HOME/.config/go2-monitor/token" || openssl rand -hex 32 > "$HOME/.config/go2-monitor/token"
 export GO2_MONITOR_TOKEN="$(cat "$HOME/.config/go2-monitor/token")"
 echo "$GO2_MONITOR_TOKEN"
-ros2 run go2_status_web server
+ros2 launch go2_status_web monitor.launch.py cpu_affinity:=0-3
 ```
+
+The launch starts two nodes: `monitor_aggregator_cpp` (native, does the
+high-rate telemetry fan-in and republishes one 10 Hz `MonitorStatus`) and the
+Python `server` (HTTPS + WebSocket + the ROS command services). Starting
+`ros2 run go2_status_web server` alone leaves the dashboard empty because
+nothing publishes `/go2/monitor/status`.
 
 ### Laptop: sign in and drive
 

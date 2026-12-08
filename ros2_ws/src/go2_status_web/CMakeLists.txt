@@ -2,7 +2,25 @@ cmake_minimum_required(VERSION 3.8)
 project(go2_status_web)
 find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_python REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
+find_package(builtin_interfaces REQUIRED)
+find_package(go2_dds_ros2_bridge_msgs REQUIRED)
 ament_python_install_package(${PROJECT_NAME})
+
+# Native fan-in: one 10 Hz subscription for the web adapter instead of nine at
+# the publishers' native rates.
+add_executable(monitor_aggregator_cpp src/monitor_aggregator_node.cpp)
+target_compile_features(monitor_aggregator_cpp PRIVATE cxx_std_17)
+ament_target_dependencies(monitor_aggregator_cpp
+  rclcpp std_msgs sensor_msgs nav_msgs geometry_msgs diagnostic_msgs
+  builtin_interfaces go2_dds_ros2_bridge_msgs)
+target_compile_options(monitor_aggregator_cpp PRIVATE -Wall -Wextra)
+install(TARGETS monitor_aggregator_cpp DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS go2_status_web/server.py DESTINATION lib/${PROJECT_NAME} RENAME server)
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/web/dist/index.html")
@@ -13,5 +31,7 @@ endif()
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_server test/test_server.py)
+  ament_add_pytest_test(test_aggregator_ros test/test_aggregator_ros.py
+    ENV ROS_DOMAIN_ID=192 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 90)
 endif()
 ament_package()

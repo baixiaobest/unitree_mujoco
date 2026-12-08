@@ -3,11 +3,40 @@ from types import SimpleNamespace
 import threading
 import time
 
+import pytest
 from fastapi.testclient import TestClient
-from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
+from builtin_interfaces.msg import Time
+from diagnostic_msgs.msg import DiagnosticStatus, KeyValue
+
+from go2_dds_ros2_bridge_msgs.msg import MonitorDiagnostic, MonitorStatus
 
 from go2_status_web.server import create_app
 from go2_status_web.ros_adapter import MonitorRosAdapter
+
+
+def _bare_adapter():
+    """Adapter with just enough state for the message/connection helpers."""
+    adapter = object.__new__(MonitorRosAdapter)
+    adapter._lock = threading.Lock()
+    adapter._latest = {}
+    adapter._service_ready = {"stand": False, "lay": False}
+    adapter._last_aggregate_at = time.time()
+    return adapter
+
+
+def _set_stamp(message, field, seconds):
+    stamp = getattr(message, field)
+    stamp.sec = int(seconds)
+    stamp.nanosec = int(round((seconds - int(seconds)) * 1e9))
+
+
+def _diagnostic(name, when, **values):
+    entry = MonitorDiagnostic()
+    entry.status.name = name
+    entry.status.level = DiagnosticStatus.OK
+    entry.status.values = [KeyValue(key=key, value=value) for key, value in values.items()]
+    _set_stamp(entry, "received_at", when)
+    return entry
 
 
 class FakeRosNode:
@@ -55,20 +84,16 @@ def test_authenticated_control_and_neutral_on_disconnect():
         assert node.last == ([0] * 4, [False] * 16)
 
 
-def test_diagnostic_level_from_ros_byte():
-    message = DiagnosticArray()
-    status = DiagnosticStatus()
-    status.name = "controller"
-    status.level = DiagnosticStatus.WARN
-    message.status = [status]
-    assert MonitorRosAdapter._diagnostics(message)[0]["level"] == 1
+def test_diagnostic_level_from_aggregate_entry():
+    entry = MonitorDiagnostic()
+    entry.status.name = "controller"
+    entry.status.level = DiagnosticStatus.WARN
+    assert MonitorRosAdapter._status(entry)["level"] == 1
 
 
 def test_connection_requires_fresh_controller_and_robot_state():
-    adapter = object.__new__(MonitorRosAdapter)
-    adapter._lock = threading.Lock()
-    adapter._stand = SimpleNamespace(service_is_ready=lambda: True)
-    adapter._lay = SimpleNamespace(service_is_ready=lambda: True)
+    adapter = _bare_adapter()
+    adapter._service_ready = {"stand": True, "lay": False}
     now = time.time()
     adapter._latest = {
         "diagnostics": {"received_at": now, "value": [{"name": "go2_locomotion_controller",
@@ -76,6 +101,8 @@ def test_connection_requires_fresh_controller_and_robot_state():
                         "received_at": now}]},
     }
     assert adapter.snapshot()["connection"]["controller"]
+    assert adapter.snapshot()["connection"]["stand_service"]
+    assert not adapter.snapshot()["connection"]["lay_service"]
     assert not adapter.snapshot()["connection"]["robot"]
     adapter._latest["diagnostics"]["value"][0]["values"]["low_state_fresh"] = "True"
     assert adapter.snapshot()["connection"]["robot"]
@@ -134,41 +161,62 @@ def test_inference_test_endpoint_requires_auth_and_origin():
             assert result.json() == {"success": True, "message": name}
 
 
-def test_telemetry_coalesces_before_conversion_and_preserves_arrival_time():
-    adapter = object.__new__(MonitorRosAdapter)
-    adapter._lock = threading.Lock()
-    adapter._latest = {}
-    adapter._pending = {}
-    converted = []
-    def convert(msg):
-        converted.append(msg)
-        return msg
-    callback = adapter._receive_latest('imu', convert)
-    for value in range(100):
-        callback(value)
-    assert converted == []
-    arrival = adapter._pending['imu'][2]
-    adapter._flush_telemetry()
-    assert converted == [99]
-    assert adapter._latest['imu'] == {'value': 99, 'received_at': arrival}
-    adapter._flush_telemetry()
-    assert converted == [99]  # Idle timer never refreshes stale telemetry.
+def test_aggregate_stores_only_present_keys():
+    adapter = _bare_adapter()
+    message = MonitorStatus()
+    now = time.time()
+    _set_stamp(message, "posture_stamp", now)
+    message.posture = 1
+    _set_stamp(message, "joints_stamp", now)
+    message.joints.name = ["FL_hip_joint"]
+    message.joints.position = [0.5]
+    adapter._on_monitor_status(message)
+    assert set(adapter._latest) == {"posture", "joints"}
+    assert adapter._latest["posture"]["value"] == 1
+    assert adapter._latest["joints"]["value"] == [
+        {"name": "FL_hip_joint", "position": 0.5, "velocity": None}]
+    assert adapter._latest["joints"]["received_at"] == pytest.approx(now)
 
 
-def test_telemetry_preserves_distinct_diagnostic_publishers():
-    adapter = object.__new__(MonitorRosAdapter)
-    adapter._lock = threading.Lock()
-    adapter._latest = {}
-    adapter._pending = {}
-    callback = adapter._receive_latest('diagnostics', adapter._diagnostics)
-    for name in ('controller', 'navigation', 'controller'):
-        msg = DiagnosticArray()
-        status = DiagnosticStatus()
-        status.name = name
-        msg.status = [status]
-        callback(msg)
-    adapter._flush_telemetry()
-    assert {v['name'] for v in adapter._latest['diagnostics']['value']} == {'controller', 'navigation'}
+def test_aggregate_uses_per_diagnostic_arrival_time():
+    adapter = _bare_adapter()
+    now = time.time()
+    message = MonitorStatus()
+    _set_stamp(message, "diagnostics_stamp", now)
+    message.diagnostics = [
+        _diagnostic("go2_locomotion_controller", now - 2.0, low_state_fresh="True"),
+        _diagnostic("navigation", now, control_rate_hz="50"),
+    ]
+    adapter._on_monitor_status(message)
+    snapshot = adapter.snapshot()
+    assert snapshot["connection"]["aggregator"]
+    # The aggregate itself is fresh, but the controller entry is two seconds old.
+    assert not snapshot["connection"]["controller"]
+    assert {item["name"] for item in snapshot["diagnostics"]["value"]} == {
+        "go2_locomotion_controller", "navigation"}
+
+
+def test_connection_reports_silent_aggregator():
+    adapter = _bare_adapter()
+    adapter._last_aggregate_at = time.time() - 5.0
+    snapshot = adapter.snapshot()
+    assert not snapshot["connection"]["aggregator"]
+    assert "aggregator" in snapshot["connection"]["reason"].lower()
+
+
+def test_gamepad_publishes_and_records_controller_input_locally():
+    adapter = _bare_adapter()
+    published = []
+    adapter._joy_pub = SimpleNamespace(publish=published.append)
+    adapter.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: Time()))
+    adapter.send_gamepad([0.25, 0.0, 0.0, 0.0], [True] + [False] * 15)
+    assert len(published) == 1
+    recorded = adapter._latest["controller_input"]["value"]
+    assert recorded["axes"] == [0.25, 0.0, 0.0, 0.0]
+    assert recorded["buttons"] == [1] + [0] * 15
+    adapter.neutral()
+    assert adapter._latest["controller_input"]["value"] == {
+        "axes": [0.0] * 4, "buttons": [0] * 16}
 
 
 def test_status_stream_handles_legacy_uvicorn_browser_disconnect():
