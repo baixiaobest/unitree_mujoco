@@ -622,6 +622,7 @@ def main() -> None:
     rclpy.init(args=None)
 
     node = DdsImuBridge(config, channel_subscriber_cls, dds_lowstate_type)
+    node.get_logger().warning("Python IMU backend is deprecated; learned motion retains its legacy raw DDS interface. Use backend:=cpp.")
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

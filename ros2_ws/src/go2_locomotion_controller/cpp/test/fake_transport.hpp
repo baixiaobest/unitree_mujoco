@@ -7,23 +7,13 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
-#include <functional>
 #include <mutex>
 namespace go2_control {
 class Transport {
   std::mutex mutex_;
-  std::function<void(Vec)> nav_;
-
 public:
-  Transport(int, const std::string &, std::function<void(Vec)> nav,
-            std::function<void(bool)>) : nav_(std::move(nav)) {}
+  Transport(int, const std::string &) {}
   State state() {
-    if (auto path = std::getenv("GO2_FAKE_NAV")) {
-      std::ifstream nav_file(path);
-      Vec velocity{};
-      if (nav_file >> velocity[0] >> velocity[1] >> velocity[2])
-        nav_(velocity);
-    }
     State s;
     int tipped = 0;
     float age = 0, speed = 0;
@@ -49,17 +39,5 @@ public:
     return bool(out);
   }
   void release_mode(const std::atomic<bool> &) {}
-  void publish(int, int, const Vec &) {}
-  bool motion(uint32_t tick, uint64_t sequence, const Vec &, const Vec &, int) {
-    auto path = std::getenv("GO2_FAKE_MOTION");
-    if (!path)
-      return true;
-    std::ofstream out(path, std::ios::app);
-    out << std::chrono::duration<double>(
-               std::chrono::steady_clock::now().time_since_epoch())
-               .count()
-        << ' ' << tick << ' ' << sequence << '\n';
-    return bool(out);
-  }
 };
 } // namespace go2_control

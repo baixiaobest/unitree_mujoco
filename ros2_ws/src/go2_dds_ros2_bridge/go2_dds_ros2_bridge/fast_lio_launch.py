@@ -237,8 +237,7 @@ def _make_runtime_nodes(context, mode: str):
             name="fast_lio_frame_correction",
             output="screen",
             condition=IfCondition("false" if localization or checkpoint_mapping else "true"),
-            arguments=common_bridge_arguments
-            + [
+            arguments=[
                 "--imu-topic", imu_topic,
                 "--parent-frame", corrected_map_frame,
                 "--child-frame", "camera_init",
@@ -346,7 +345,7 @@ def generate_launch_description(mode: str = "odometry") -> LaunchDescription:
     return LaunchDescription(
         [
             *mode_arguments,
-            DeclareLaunchArgument("backend", default_value="cpp", choices=["python", "cpp"], description="IMU, clock-offset and temporal LiDAR bridge implementation."),
+            DeclareLaunchArgument("backend", default_value="cpp", choices=["python", "cpp"], description="Bridge implementation; Python IMU backend is deprecated and retains legacy DDS learned-motion input."),
             DeclareLaunchArgument("cpu_affinity", default_value="", description="CPU list for all launched nodes, including the shared IMU bridge."),
             DeclareLaunchArgument(
                 "run_mode",

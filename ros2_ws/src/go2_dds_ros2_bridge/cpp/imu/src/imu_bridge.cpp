@@ -1,9 +1,7 @@
-#include "LearnedMotion.h"
+#include <go2_dds_ros2_bridge_msgs/msg/learned_motion.hpp>
 #include "go2_imu_bridge_cpp/config.hpp"
-#include <atomic>
 #include <chrono>
 #include <cstdlib>
-#include <dds/dds.h>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <iostream>
 #include <list>
@@ -13,13 +11,12 @@
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <sstream>
-#include <thread>
 #include <unitree/idl/go2/LowState_.hpp>
 #include <unitree/robot/channel/channel_subscriber.hpp>
 
 namespace go2_imu {
 using LowState = unitree_go::msg::dds_::LowState_;
-using Motion = go2_msgs_LearnedMotion;
+using Motion = go2_dds_ros2_bridge_msgs::msg::LearnedMotion;
 using Steady = std::chrono::steady_clock;
 static double elapsed(Steady::time_point t) {
   return std::chrono::duration<double>(Steady::now() - t).count();
@@ -68,10 +65,8 @@ class Bridge : public rclcpp::Node {
   MotionIntegrator integrator_;
   Profiler profiler_;
   std::mutex mutex_;
-  std::atomic<bool> running_{false};
-  std::thread motion_thread_;
+  rclcpp::Subscription<Motion>::SharedPtr motion_sub_;
   unitree::robot::ChannelSubscriberPtr<LowState> lowstate_;
-  dds_entity_t participant_ = 0, reader_ = 0;
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_, raw_, monitor_;
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joints_;
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr velocity_;
@@ -114,21 +109,18 @@ public:
     odom_ = create_publisher<nav_msgs::msg::Odometry>("/odom", 10);
   }
   void start() {
-    // The SDK creates/configures the raw DDS domain before the C API
-    // participant joins it.
+    // Raw DDS is used only for robot LowState; learned motion arrives via ROS.
     unitree::robot::ChannelFactory::Instance()->Init(config_.domain,
                                                      config_.interface);
-    participant_ = dds_create_participant(config_.domain, nullptr, nullptr);
-    check(participant_);
-    auto topic = dds_create_topic(participant_, &go2_msgs_LearnedMotion_desc,
-                                  "rt/learned_motion", nullptr, nullptr);
-    check(topic);
-    auto qos = dds_create_qos();
-    dds_qset_reliability(qos, DDS_RELIABILITY_RELIABLE, DDS_SECS(1));
-    dds_qset_history(qos, DDS_HISTORY_KEEP_LAST, 10);
-    reader_ = dds_create_reader(participant_, topic, qos, nullptr);
-    dds_delete_qos(qos);
-    check(reader_);
+    motion_sub_ = create_subscription<Motion>("/go2/learned_motion", 10,
+        [this](Motion::ConstSharedPtr msg) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          auto it = recent_.find(msg->tick);
+          if (it != recent_.end())
+            publish_motion(*msg, it->second);
+          else
+            pending_[msg->tick].push_back({*msg, now().nanoseconds()});
+        });
     lowstate_ = std::make_shared<unitree::robot::ChannelSubscriber<LowState>>(
         config_.topic);
     lowstate_->InitChannel(
@@ -144,16 +136,6 @@ public:
           }
         },
         10);
-    running_ = true;
-    motion_thread_ = std::thread([this] {
-      try {
-        motion_loop();
-      } catch (const std::exception &error) {
-        RCLCPP_FATAL(get_logger(), "Motion DDS reader failed: %s",
-                     error.what());
-        rclcpp::shutdown();
-      }
-    });
     RCLCPP_INFO(get_logger(),
                 "IMU backend=cpp DDS domain=%d interface=%s topic=%s frame=%s "
                 "calibration=%s",
@@ -162,57 +144,11 @@ public:
                 config_.calibrated ? "enabled" : "disabled");
   }
   ~Bridge() override {
-    running_ = false;
-    if (motion_thread_.joinable())
-      motion_thread_.join();
     if (lowstate_)
       lowstate_->CloseChannel();
-    if (participant_ > 0)
-      dds_delete(participant_);
   }
 
 private:
-  static void check(dds_entity_t result) {
-    if (result < 0)
-      throw std::runtime_error(std::string("DDS: ") + dds_strretcode(-result));
-  }
-  void motion_loop() {
-    auto condition = dds_create_readcondition(reader_, DDS_ANY_STATE);
-    auto waitset = dds_create_waitset(participant_);
-    if (condition < 0 || waitset < 0) {
-      RCLCPP_FATAL(get_logger(), "Cannot create motion waitset");
-      rclcpp::shutdown();
-      return;
-    }
-    check(dds_waitset_attach(waitset, condition, 1));
-    while (running_ && rclcpp::ok()) {
-      dds_attach_t triggered;
-      auto n = dds_waitset_wait(waitset, &triggered, 1, DDS_MSECS(20));
-      check(n);
-      if (!n)
-        continue;
-      void *data[16] = {};
-      dds_sample_info_t info[16];
-      auto count = dds_take(reader_, data, info, 16, 16);
-      check(count);
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (int i = 0; i < count; ++i)
-          if (info[i].valid_data) {
-            const auto &m = *static_cast<Motion *>(data[i]);
-            auto it = recent_.find(m.tick);
-            if (it != recent_.end())
-              publish_motion(m, it->second);
-            else
-              pending_[m.tick].push_back({m, now().nanoseconds()});
-          }
-      }
-      if (count)
-        dds_return_loan(reader_, data, count);
-    }
-    dds_delete(waitset);
-    dds_delete(condition);
-  }
   void on_lowstate(const LowState &m) {
     auto started = profiler_.enabled() ? Steady::now() : Steady::time_point{};
     std::lock_guard<std::mutex> lock(mutex_);

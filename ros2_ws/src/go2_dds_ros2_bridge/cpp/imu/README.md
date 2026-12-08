@@ -1,6 +1,6 @@
 # C++ IMU bridge
 
-Optional native implementation of the shared Go2 IMU bridge. Python remains the default.
+Supported native implementation of the shared Go2 IMU bridge. C++ is the default; the Python backend is deprecated.
 The `backend` launch argument selects the IMU bridge and, in Fast LIO launches,
 the clock-offset bridge. Both native bridges are built within `go2_dds_ros2_bridge` when the Unitree SDK2 is available.
 
@@ -14,7 +14,7 @@ Build on both ROS Humble/laptop and ROS Foxy/Jetson with the same commands:
 
 ```bash
 cd ros2_ws
-colcon build --packages-select go2_dds_ros2_bridge go2_locomotion_controller
+colcon build --packages-select go2_dds_ros2_bridge_msgs go2_dds_ros2_bridge go2_locomotion_controller
 source install/setup.bash
 ```
 
@@ -32,9 +32,8 @@ is first in `LD_LIBRARY_PATH`. The library must be ABI-compatible with SDK2's
 CycloneDDS 0.10.2 headers and C++ library. Check the loaded library in
 `/proc/WORKER_PID/maps` when changing the environment.
 
-Generated `LearnedMotion.c/.h` are checked in, so building needs no IDL compiler.
-Regenerate using **CycloneDDS 0.10.2** `idlc -l c -o src idl/LearnedMotion.idl`.
-Its wire contract must match `go2_dds_ros2_bridge/learned_motion_dds.py`.
+Learned motion arrives on `/go2/learned_motion` using the shared ROS message
+`go2_dds_ros2_bridge_msgs/LearnedMotion`. Only robot LowState uses raw DDS.
 
 ## Select implementation
 
@@ -44,11 +43,12 @@ ros2 launch go2_dds_ros2_bridge fast_lio_localization.launch.py backend:=cpp
 # Mapping also supports backend:=cpp in fast_lio.launch.py.
 ```
 
-Use `backend:=python` to return to Python. Both launches must request the same
+The frozen `backend:=python` uses legacy raw DDS learned motion and is incompatible
+with the migrated C++ controller. Both launches must request the same
 backend, configuration, and bridge affinity. Stop both launches before switching.
 The shared supervisor rejects conflicting requests, starts only one worker, and
 restarts that same backend after a crash. There is no automatic backend fallback.
-For simulation, use the existing `run_mode:=simulation` and DDS interface arguments.
+C++ controller simulation is a separate follow-up; the frozen Python simulation workflow remains available.
 
 ## Preserved behavior
 

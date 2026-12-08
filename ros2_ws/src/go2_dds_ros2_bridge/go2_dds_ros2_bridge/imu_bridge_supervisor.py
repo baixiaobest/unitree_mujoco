@@ -109,6 +109,8 @@ def main():
     command = ([*prefix.split()] if prefix else []) + [str(executable), *arguments]
     domain = int(os.environ.get('ROS_DOMAIN_ID', '0'))
     directory = Path(tempfile.gettempdir()) / ('go2-imu-%s-%s' % (os.getuid(), domain))
+    if options.backend == 'python':
+        print('WARNING: Python IMU backend is deprecated; use backend:=cpp. It retains legacy DDS learned-motion input.', flush=True)
     supervise(command, fingerprint(arguments, prefix, options.backend), directory)
 
 

@@ -25,10 +25,10 @@ if(GO2_BUILD_CPP_BRIDGES)
     set(CMAKE_CXX_STANDARD 17)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     get_target_property(GO2_SDK_INCLUDE_DIRS unitree_sdk2 INTERFACE_INCLUDE_DIRECTORIES)
-    add_executable(imu_bridge_cpp cpp/imu/src/imu_bridge.cpp cpp/imu/src/LearnedMotion.c)
+    add_executable(imu_bridge_cpp cpp/imu/src/imu_bridge.cpp)
     target_include_directories(imu_bridge_cpp BEFORE PRIVATE ${GO2_SDK_INCLUDE_DIRS} cpp/imu/include cpp/imu/src)
     target_link_libraries(imu_bridge_cpp unitree_sdk2 yaml-cpp)
-    ament_target_dependencies(imu_bridge_cpp rclcpp sensor_msgs geometry_msgs nav_msgs)
+    ament_target_dependencies(imu_bridge_cpp rclcpp sensor_msgs geometry_msgs nav_msgs go2_dds_ros2_bridge_msgs)
     target_compile_options(imu_bridge_cpp PRIVATE -Wall -Wextra)
     add_executable(clock_offset_bridge_cpp cpp/clock/src/clock_offset_bridge.cpp)
     target_include_directories(clock_offset_bridge_cpp BEFORE PRIVATE ${GO2_SDK_INCLUDE_DIRS} cpp/clock/include cpp/clock/src)
@@ -194,6 +194,8 @@ if(BUILD_TESTING)
     ament_add_pytest_test(test_cpp_temporal_ros test/test_cpp_temporal_ros.py
       ENV ROS_DOMAIN_ID=189 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 120)
   endif()
+  ament_add_pytest_test(test_frame_correction_ros test/test_frame_correction_ros.py
+    ENV ROS_DOMAIN_ID=190 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 30)
   ament_add_pytest_test(test_temporal_runtime test/test_temporal_runtime.py
     ENV PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 30)
   ament_add_pytest_test(test_cpp_temporal_parity test/test_cpp_temporal_parity.py

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise a bridge executable with synthetic DDS inputs on loopback only.
+"""Exercise the C++ bridge with synthetic DDS LowState and ROS learned motion.
 
 Run in a fresh process with ROS_DOMAIN_ID=172, RMW_IMPLEMENTATION=rmw_cyclonedds_cpp.
 Requires the existing Python Unitree SDK and ROS Python messages. No motor commands.
@@ -16,7 +16,7 @@ import time
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('executable', help='Path to the C++ or Python imu_bridge executable')
+    parser.add_argument('executable', help='Path to the C++ imu_bridge executable')
     parser.add_argument('--config', required=True, type=Path, help='imu_bridge_fastlio.yaml')
     args = parser.parse_args()
     if os.environ.get('ROS_DOMAIN_ID') != '172':
@@ -28,16 +28,15 @@ def main():
     from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher
     from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowState_
     from unitree_sdk2py.idl.default import unitree_go_msg_dds__LowState_
-    from go2_dds_ros2_bridge.learned_motion_dds import LearnedMotion
+    from go2_dds_ros2_bridge_msgs.msg import LearnedMotion
     import yaml
 
     ChannelFactoryInitialize(171, 'lo')
     low_writer = ChannelPublisher('rt/lowstate', LowState_)
     low_writer.Init()
-    motion_writer = ChannelPublisher('rt/learned_motion', LearnedMotion)
-    motion_writer.Init()
     rclpy.init()
     node = rclpy.create_node('synthetic_bridge_check')
+    motion_writer = node.create_publisher(LearnedMotion, '/go2/learned_motion', 10)
     received = {k: [] for k in ('imu', 'raw', 'monitor', 'joints', 'velocity', 'odom')}
     subscriptions = []
     for key, topic, kind in [('imu', '/test/imu', Imu), ('raw', '/test/raw', Imu),
@@ -63,12 +62,12 @@ def main():
                 msg.imu_state.accelerometer = [1.0, 2.0, 9.8]
                 for motor in msg.motor_state:
                     motor.q, motor.dq, motor.tau_est = 0.5, 0.2, 0.1
-                motion = LearnedMotion(msg.tick, sequence, 1., 0., 0., 0., 0., 0., 1)
+                motion = LearnedMotion(tick=msg.tick, sequence=sequence, linear_x=1., angular_velocity_source=1)
                 if sequence % 2 == 0:
-                    motion_writer.Write(motion)
+                    motion_writer.publish(motion)
                 low_writer.Write(msg)
                 if sequence % 2:
-                    motion_writer.Write(motion)
+                    motion_writer.publish(motion)
                 rclpy.spin_once(node, timeout_sec=0)
                 time.sleep(.002)
                 sequence += 1
@@ -97,7 +96,7 @@ def main():
             assert received['odom'][-1].pose.pose.position.x > 0
             stamps = [m.header.stamp.sec*10**9+m.header.stamp.nanosec for m in received['imu']]
             assert stamps == sorted(stamps)
-            print('Synthetic DDS -> ROS passed:', {k: len(v) for k, v in received.items()})
+            print('Synthetic DDS LowState + ROS learned motion passed:', {k: len(v) for k, v in received.items()})
         finally:
             worker.send_signal(signal.SIGINT)
             try:

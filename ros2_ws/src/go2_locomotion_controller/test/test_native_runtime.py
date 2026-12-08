@@ -18,6 +18,8 @@ def runtime(tmp_path, request):
     from diagnostic_msgs.msg import DiagnosticArray
     from std_msgs.msg import UInt8
     from sensor_msgs.msg import Joy
+    from geometry_msgs.msg import TwistStamped
+    from go2_dds_ros2_bridge_msgs.msg import LearnedMotion
     from test_native_policy import FixturePolicy
     model = tmp_path/'policy.pt'
     if os.environ.get('GO2_RUNTIME_TEST_MODEL'):
@@ -25,10 +27,8 @@ def runtime(tmp_path, request):
     else:
         torch.jit.script(FixturePolicy()).save(str(model))
     state, packets = tmp_path/'state', tmp_path/'packets'
-    motion = tmp_path/'motion'
-    nav = tmp_path/'nav'
     state.write_text('0 0 0')
-    env = dict(os.environ, GO2_FAKE_STATE=str(state), GO2_FAKE_PACKETS=str(packets), GO2_FAKE_MOTION=str(motion), GO2_FAKE_NAV=str(nav))
+    env = dict(os.environ, GO2_FAKE_STATE=str(state), GO2_FAKE_PACKETS=str(packets))
     os.environ['ROS_DOMAIN_ID'] = str(120 + os.getpid()%50)
     env['ROS_DOMAIN_ID'] = os.environ['ROS_DOMAIN_ID']
     env['ROS_LOCALHOST_ONLY'] = '1'
@@ -45,6 +45,10 @@ def runtime(tmp_path, request):
     modes = []
     mode_sub = node.create_subscription(UInt8, '/go2/locomotion_mode', lambda m: modes.append(m.data), 10)
     joy_pub = node.create_publisher(Joy, '/go2/teleop/joy', 10)
+    motion = []
+    motion_sub = node.create_subscription(LearnedMotion, '/go2/learned_motion',
+        lambda m: motion.append((time.monotonic(), m.tick, m.sequence)), 10)
+    nav_pub = node.create_publisher(TwistStamped, '/cmd_vel', 1)
     log = open(tmp_path/'controller.log', 'w+')
     proc = subprocess.Popen([executable, '--ros-args', '-p', f'model_path:={model}', '-p', f'device:={device}'], env=env, stdout=log, stderr=log)
     def spin(predicate, timeout=10):
@@ -71,7 +75,7 @@ def runtime(tmp_path, request):
     def emitted():
         return [tuple(map(float, line.split())) for line in packets.read_text().splitlines()] if packets.exists() else []
     call.posture = lambda: postures[-1] if postures else None
-    call.motion = lambda: [tuple(map(float, line.split())) for line in motion.read_text().splitlines()] if motion.exists() else []
+    call.motion = lambda: motion
     def set_mode(mode):
         from go2_dds_ros2_bridge_msgs.srv import SetLocomotionMode
         client = node.create_client(SetLocomotionMode, '/go2/set_locomotion_mode')
@@ -84,7 +88,13 @@ def runtime(tmp_path, request):
         node.destroy_client(client)
         return result
     call.set_mode = set_mode
-    call.nav = nav
+    def send_nav(values=(.5, .2, .1)):
+        msg = TwistStamped()
+        msg.twist.linear.x, msg.twist.linear.y, msg.twist.angular.z = values
+        nav_pub.publish(msg)
+        # Allow the separate controller executor to receive the sample.
+        time.sleep(.05)
+    call.nav = send_nav
     call.modes = modes
     def send_a():
         msg = Joy()
@@ -117,20 +127,38 @@ def test_mode_service_rejects_invalid_and_stale_navigation(runtime):
     assert call.set_mode(0).success
     assert not call.set_mode(1).success
     assert not call.set_mode(255).success
-    call.nav.write_text('0.5 0.2 0.1')
+    call.nav()
     assert call.set_mode(1).success
     assert call.set_mode(1).success
     assert call.set_mode(0).success
     assert emitted() == []
 
+def test_ros_navigation_requires_explicit_mode_and_expires(runtime):
+    call, _, emitted, spin, _ = runtime
+    call.nav()
+    spin(lambda: call.modes and call.modes[-1] == 0)
+    assert call.set_mode(1).success
+    assert call.set_mode(0).success
+    time.sleep(.6)
+    assert not call.set_mode(1).success
+    # Rejected values must not refresh the last accepted command.
+    call.nav((float('nan'), 0., 0.))
+    assert not call.set_mode(1).success
+    call.nav((0., float('inf'), 0.))
+    assert not call.set_mode(1).success
+    assert call.set_mode(0).success
+    assert emitted() == []
+
+
 def test_joy_button_does_not_switch_mode(runtime):
     call, _, emitted, spin, _ = runtime
     assert call('inference_test_enable').success
-    call.nav.write_text('0.5 0.2 0.1')
+    call.nav()
     assert call.set_mode(1).success
     spin(lambda: call.modes and call.modes[-1] == 1)
     start = len(call.modes)
     for _ in range(15):
+        call.nav()
         call.send_a()
         spin(lambda: len(call.modes) > start, timeout=2)
         start = len(call.modes)

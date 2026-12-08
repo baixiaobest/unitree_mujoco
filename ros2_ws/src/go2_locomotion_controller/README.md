@@ -1,3 +1,5 @@
+> Supported deployment uses `backend:=cpp`. Python controller and IMU backends are deprecated and retain legacy DDS interfaces; compatibility with the migrated ROS stack is not maintained. Standalone Python scripts are unchanged. C++ simulation support is a separate follow-up; the frozen Python workflow remains available for laptop simulation.
+
 # Go2 ROS 2 locomotion controller
 
 This package provides Python and optional C++ hardware locomotion controllers under the same ROS 2 interface. The Python backend reuses `simulate_python`. The same `run_mode:=hardware` launch works on a laptop connected to the Go2 or on Jetson. `run_mode:=simulation` uses the existing lockstep MuJoCo environment.
@@ -185,3 +187,11 @@ when `GO2_CONTROL_PROFILE` is unset. Native inference timing includes device tra
 and completion; CPU/wall ratios exclude the loop's intentional sleep.
 
 See [native controller validation and build details](cpp/README.md) for dependencies, tests, and logging.
+
+### Controller ROS communication
+
+The C++ controller consumes `/cmd_vel` (`geometry_msgs/TwistStamped`) directly. No `odom_bridge` relay is needed. Navigation requires a command received within 0.5 seconds and an explicit `/go2/set_locomotion_mode` request.
+
+`/go2/learned_motion` (`go2_dds_ros2_bridge_msgs/LearnedMotion`) carries each policy estimate, its observation LowState tick, and sequence to the C++ IMU bridge. The bridge retains timestamp mapping and publishes `/estimated_velocity` and `/odom`. Publication runs outside the motor loop. Frame correction consumes `/go2/posture`; web control uses the existing ROS services and topics.
+
+Rebuild the message package, bridge, and controller together, then restart participating nodes together. Raw Unitree DDS remains for robot state, motor commands, and MotionSwitcher.

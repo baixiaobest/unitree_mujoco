@@ -19,6 +19,7 @@
 #include <future>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <go2_dds_ros2_bridge_msgs/srv/set_locomotion_mode.hpp>
+#include <go2_dds_ros2_bridge_msgs/msg/learned_motion.hpp>
 #include <map>
 #include <mutex>
 #include <numeric>
@@ -91,6 +92,8 @@ class Controller : public rclcpp::Node {
   char error_[2048]{};
   std::unique_ptr<gc::Transport> transport_;
   rclcpp::Subscription<sensor_msgs::msg::Joy>::SharedPtr joy_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr nav_sub_;
+  rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::LearnedMotion>::SharedPtr motion_pub_;
   std::vector<rclcpp::Service<Trigger>::SharedPtr> services_;
   rclcpp::Service<SetMode>::SharedPtr mode_service_;
   rclcpp::CallbackGroup::SharedPtr service_group_;
@@ -174,23 +177,9 @@ class Controller : public rclcpp::Node {
     return false;
   }
   void init_transport() {
-    transport_ = std::make_unique<gc::Transport>(
-        domain_, interface_,
-        [this](gc::Vec v) {
-          std::lock_guard<std::mutex> l(input_mutex_);
-          nav_ = v;
-          nav_at_ = now_s();
-        },
-        [this](bool up) {
-          if (!ready_ || emergency_)
-            return;
-          auto r = std::make_shared<Request>();
-          r->name = up ? "stand_up" : "lay_down";
-          std::lock_guard<std::mutex> l(request_mutex_);
-          if (!pending_)
-            pending_ = r;
-        });
+    transport_ = std::make_unique<gc::Transport>(domain_, interface_);
   }
+
   void load_policy() {
     policy_ = go2_policy_create(model_.c_str(), device_.c_str(), error_,
                                 sizeof(error_));
@@ -482,9 +471,17 @@ class Controller : public rclcpp::Node {
             if (!ready_ || testing_ || emergency_)
               return;
             try {
-              if (!transport_->motion(m.tick, m.sequence, m.linear, m.angular,
-                                      m.angular_source))
-                RCLCPP_WARN(get_logger(), "Motion telemetry DDS write failed");
+              go2_dds_ros2_bridge_msgs::msg::LearnedMotion out;
+              out.tick = m.tick;
+              out.sequence = m.sequence;
+              out.linear_x = m.linear[0];
+              out.linear_y = m.linear[1];
+              out.linear_z = m.linear[2];
+              out.angular_x = m.angular[0];
+              out.angular_y = m.angular[1];
+              out.angular_z = m.angular[2];
+              out.angular_velocity_source = m.angular_source;
+              motion_pub_->publish(out);
             } catch (const std::exception &e) {
               RCLCPP_WARN(get_logger(), "Motion telemetry failed: %s",
                           e.what());
@@ -690,9 +687,6 @@ class Controller : public rclcpp::Node {
     cmd.twist.linear.y = s.command[1];
     cmd.twist.angular.z = s.command[2];
     command_pub_->publish(cmd);
-    if (ready_) {
-      transport_->publish(s.mode, s.posture, s.command);
-    }
     if (logging_ && ready_ && s.motion_sequence != logged_sequence_ &&
         now_s() - logged_at_ >= .1) {
       log_ << now_s() << ',' << s.tick;
@@ -768,6 +762,17 @@ public:
       throw std::runtime_error("invalid model, rate or gains");
     profile_ = std::getenv("GO2_CONTROL_PROFILE") &&
                std::string(std::getenv("GO2_CONTROL_PROFILE")) == "1";
+    motion_pub_ = create_publisher<go2_dds_ros2_bridge_msgs::msg::LearnedMotion>("/go2/learned_motion", 10);
+    nav_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
+        "/cmd_vel", rclcpp::QoS(1), [this](geometry_msgs::msg::TwistStamped::ConstSharedPtr msg) {
+          gc::Vec v{float(msg->twist.linear.x), float(msg->twist.linear.y), float(msg->twist.angular.z)};
+          for (float value : v)
+            if (!std::isfinite(value))
+              return;
+          std::lock_guard<std::mutex> lock(input_mutex_);
+          nav_ = v;
+          nav_at_ = now_s();
+        });
     joy_sub_ = create_subscription<sensor_msgs::msg::Joy>(
         "/go2/teleop/joy", 10, [this](sensor_msgs::msg::Joy::SharedPtr m) {
           if (m->axes.size() != 4 ||

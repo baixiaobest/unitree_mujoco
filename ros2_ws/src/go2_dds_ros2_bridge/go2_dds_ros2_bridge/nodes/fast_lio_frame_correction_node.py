@@ -19,14 +19,14 @@ from rclpy.time import Time
 from sensor_msgs.msg import Imu
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
-from go2_dds_ros2_bridge.dds_runtime import add_dds_runtime_arguments, resolve_runtime_arguments
+from std_msgs.msg import UInt8
 from go2_dds_ros2_bridge.tf_utils import (
     quaternion_from_rotation_matrix,
     roll_pitch_correction_from_gravity,
     rotation_matrix_from_quaternion_xyzw,
 )
 
-DEFAULT_DDS_POSTURE_TOPIC = "rt/robot_posture"
+DEFAULT_POSTURE_TOPIC = "/go2/posture"
 DEFAULT_IMU_TOPIC = "/imu/data_fastlio"
 DEFAULT_PARENT_FRAME = "camera_init_correct"
 DEFAULT_CHILD_FRAME = "camera_init"
@@ -43,9 +43,7 @@ DEFAULT_STANDING_HEIGHT_M = 0.4
 
 @dataclass(frozen=True)
 class CorrectionConfig:
-    dds_topic: str
-    dds_domain_id: int
-    dds_interface: str
+    posture_topic: str
     imu_topic: str
     parent_frame: str
     child_frame: str
@@ -67,38 +65,15 @@ class ImuSample:
     acceleration: np.ndarray
 
 
-def import_raw_dds_dependencies():
-    try:
-        from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
-        from unitree_sdk2py.idl.unitree_go.msg.dds_ import UwbSwitch_ as DdsRobotPosture
-    except ModuleNotFoundError as error:
-        if error.name == "cyclonedds":
-            raise SystemExit(
-                "The ROS2 bridge runtime cannot import 'cyclonedds'.\n"
-                "Install cyclonedds into the same Python interpreter that runs ROS2.\n"
-                "For ROS Humble on this machine that is typically /usr/bin/python3 (Python 3.10).\n"
-                "The Unitree conda environment has cyclonedds for Python 3.12, which is not import-compatible\n"
-                "with the ROS Humble Python runtime."
-            ) from error
-        raise SystemExit(
-            "The ROS2 bridge runtime cannot import unitree_sdk2py.\n"
-            "Install unitree_sdk2py into the same Python interpreter that runs ROS2, or extend PYTHONPATH\n"
-            "to point at a compatible installation built for the same Python version."
-        ) from error
-
-    return ChannelFactoryInitialize, ChannelSubscriber, DdsRobotPosture
-
-
 def parse_args() -> CorrectionConfig:
     parser = argparse.ArgumentParser(
         description="Broadcast a pitch/roll-only correction transform from camera_init_correct to camera_init."
     )
-    add_dds_runtime_arguments(parser)
     parser.add_argument(
-        "--dds-topic",
+        "--posture-topic",
         type=str,
-        default=DEFAULT_DDS_POSTURE_TOPIC,
-        help="Raw DDS robot posture topic to subscribe to.",
+        default=DEFAULT_POSTURE_TOPIC,
+        help="ROS robot posture topic to subscribe to.",
     )
     parser.add_argument(
         "--imu-topic",
@@ -174,7 +149,6 @@ def parse_args() -> CorrectionConfig:
     )
     non_ros_args = rclpy.utilities.remove_ros_args(args=sys.argv)[1:]
     args = parser.parse_args(non_ros_args)
-    runtime_profile = resolve_runtime_arguments(args)
 
     if args.republish_hz <= 0.0:
         raise SystemExit("--republish-hz must be positive")
@@ -192,9 +166,7 @@ def parse_args() -> CorrectionConfig:
         raise SystemExit("--standing-height-m must be non-negative")
 
     return CorrectionConfig(
-        dds_topic=args.dds_topic,
-        dds_domain_id=runtime_profile.domain_id,
-        dds_interface=runtime_profile.interface,
+        posture_topic=args.posture_topic,
         imu_topic=args.imu_topic,
         parent_frame=args.parent_frame,
         child_frame=args.child_frame,
@@ -211,15 +183,15 @@ def parse_args() -> CorrectionConfig:
 
 
 class FastLioFrameCorrectionNode(Node):
-    def __init__(self, config: CorrectionConfig, channel_subscriber_cls, dds_robot_posture_type) -> None:
+    def __init__(self, config: CorrectionConfig) -> None:
         super().__init__("fast_lio_frame_correction")
         self._config = config
         self._tf_buffer = Buffer(cache_time=Duration(seconds=10.0))
         self._tf_listener = TransformListener(self._tf_buffer, self)
         self._tf_broadcaster = TransformBroadcaster(self)
         self._imu_subscription = self.create_subscription(Imu, self._config.imu_topic, self._imu_callback, 50)
-        self._dds_subscriber = channel_subscriber_cls(self._config.dds_topic, dds_robot_posture_type)
-        self._dds_subscriber.Init(self._dds_posture_handler, 10)
+        self._posture_subscriber = self.create_subscription(
+            UInt8, self._config.posture_topic, self._posture_handler, 10)
         self._state_lock = threading.Lock()
         self._imu_samples: deque[ImuSample] = deque(maxlen=max(self._config.min_gravity_samples * 10, 512))
         self._current_posture_state: int | None = None
@@ -235,16 +207,14 @@ class FastLioFrameCorrectionNode(Node):
 
         ros_domain_id = os.environ.get("ROS_DOMAIN_ID", "<unset>")
         self.get_logger().info(
-            "Correcting FAST-LIO frame '%s' by broadcasting '%s' -> '%s' when DDS posture '%s' enters state %d "
-            "(domain=%d, interface=%s, ROS_DOMAIN_ID=%s, imu_topic=%s)."
+            "Correcting FAST-LIO frame '%s' by broadcasting '%s' -> '%s' when ROS posture '%s' enters state %d "
+            "(ROS_DOMAIN_ID=%s, imu_topic=%s)."
             % (
                 self._config.child_frame,
                 self._config.parent_frame,
                 self._config.child_frame,
-                self._config.dds_topic,
+                self._config.posture_topic,
                 self._config.trigger_state,
-                self._config.dds_domain_id,
-                self._config.dds_interface,
                 ros_domain_id,
                 self._config.imu_topic,
             )
@@ -281,8 +251,8 @@ class FastLioFrameCorrectionNode(Node):
             while self._imu_samples and receive_time_ns - self._imu_samples[0].receive_time_ns > retention_ns:
                 self._imu_samples.popleft()
 
-    def _dds_posture_handler(self, msg) -> None:
-        posture_state = int(msg.enabled)
+    def _posture_handler(self, msg) -> None:
+        posture_state = int(msg.data)
         now_ns = self.get_clock().now().nanoseconds
         with self._state_lock:
             previous_state = self._current_posture_state
@@ -462,11 +432,9 @@ class FastLioFrameCorrectionNode(Node):
 
 def main() -> None:
     config = parse_args()
-    ChannelFactoryInitialize, channel_subscriber_cls, dds_robot_posture_type = import_raw_dds_dependencies()
-    ChannelFactoryInitialize(config.dds_domain_id, config.dds_interface)
     rclpy.init(args=None)
 
-    node = FastLioFrameCorrectionNode(config, channel_subscriber_cls, dds_robot_posture_type)
+    node = FastLioFrameCorrectionNode(config)
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

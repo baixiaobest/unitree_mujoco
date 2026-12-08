@@ -7,6 +7,7 @@ find_package(std_msgs REQUIRED)
 find_package(builtin_interfaces REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
+  "msg/LearnedMotion.msg"
   "msg/CbfScan.msg"
   "msg/CbfScan3D.msg"
   "msg/CbfWorldScan.msg"

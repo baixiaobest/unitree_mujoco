@@ -1,3 +1,5 @@
+> Supported deployment uses `backend:=cpp`. Python controller and IMU backends are deprecated and retain legacy DDS interfaces; compatibility with the migrated ROS stack is not maintained. Standalone Python scripts are unchanged. C++ simulation support is a separate follow-up; the frozen Python workflow remains available for laptop simulation.
+
 # Go2 DDS ROS 2 bridge
 
 Run these commands from `source/unitree_mujoco/ros2_ws`. See
@@ -143,7 +145,7 @@ Open `rviz2` in another terminal. Set **Fixed Frame** to `map`, add a
 **PointCloud2** display on `/cloud_pcd`, and use the **Orbit** view for 3D.
 ## Learned motion timestamps and odometry
 
-The velocity-control controller publishes one `rt/learned_motion` DDS sample per policy estimate. It contains the LowState millisecond `tick` captured with the policy observation, a sequence number, body-frame linear and angular velocity, and an angular-source code (`0` learned, `1` raw gyroscope fallback for linear-only policies). The `imu_bridge` maps that tick using the same clock mapping as `/imu/data_fastlio`, then publishes `/estimated_velocity` (`TwistStamped`) and `/odom` (`Odometry`) with matching ROS timestamps. The controller no longer publishes `rt/estimated_velocity` or `rt/odom` directly. Do not also launch `odom_bridge` to publish those ROS topics.
+The velocity-control controller publishes one `/go2/learned_motion` ROS sample per policy estimate. It contains the LowState millisecond `tick` captured with the policy observation, a sequence number, body-frame linear and angular velocity, and an angular-source code (`0` learned, `1` raw gyroscope fallback for linear-only policies). The C++ `imu_bridge` maps that tick using the same clock mapping as `/imu/data_fastlio`, then publishes `/estimated_velocity` (`TwistStamped`) and `/odom` (`Odometry`) with matching ROS timestamps. The controller no longer publishes `rt/estimated_velocity` or `rt/odom` directly. Do not also launch `odom_bridge` to publish those ROS topics.
 
 `/odom` starts at zero position and identity orientation and integrates the learned linear velocity and selected angular velocity. Its pose is relative, with no global alignment. Tick repeats do not advance the pose; an input gap over 0.2 seconds skips stale integration. The policy's three-output model uses the gyroscope for angular velocity, while a six-output model uses learned angular velocity.
 
@@ -181,3 +183,11 @@ For C++ build dependencies, validation, and CPU comparison commands, see
 Both use `config/temporal_lidar.yaml` and the same topics/messages. The native
 node uses the Fast LIO launch's `cpu_affinity`. See the
 [native temporal LiDAR guide](cpp/temporal_lidar/README.md) for tests and profiling.
+
+### Controller ROS communication
+
+The C++ controller consumes `/cmd_vel` (`geometry_msgs/TwistStamped`) directly. No `odom_bridge` relay is needed. Navigation requires a command received within 0.5 seconds and an explicit `/go2/set_locomotion_mode` request.
+
+`/go2/learned_motion` (`go2_dds_ros2_bridge_msgs/LearnedMotion`) carries each policy estimate, its observation LowState tick, and sequence to the C++ IMU bridge. The bridge retains timestamp mapping and publishes `/estimated_velocity` and `/odom`. Publication runs outside the motor loop. Frame correction consumes `/go2/posture`; web control uses the existing ROS services and topics.
+
+Rebuild the message package, bridge, and controller together, then restart participating nodes together. Raw Unitree DDS remains for robot state, motor commands, and MotionSwitcher.

@@ -62,6 +62,8 @@ def _nodes(context):
         "sim_scene_path": scene,
     }
     if backend == "python":
+        import warnings
+        warnings.warn("Python controller/IMU backends are deprecated; migrated ROS communication requires backend:=cpp")
         parameters["input_source"] = value("input_source")
     return [
         Node(package="go2_locomotion_controller", executable="controller_cpp" if backend == "cpp" else "controller", name="go2_locomotion_controller",
@@ -82,5 +84,6 @@ def generate_launch_description():
         "cpu_affinity": "", "imu_cpu_affinity": "", "imu_bridge_config": "", "sim_scene_path": "",
         "input_source": "browser", "monitor_imu_topic": "/go2/monitor/imu", "monitor_imu_rate": "20",
     }
-    return LaunchDescription([DeclareLaunchArgument(name, default_value=default)
+    return LaunchDescription([DeclareLaunchArgument(name, default_value=default,
+        description=("Controller and IMU backend; python is deprecated and retains legacy DDS interfaces." if name == "backend" else ""))
                               for name, default in args.items()] + [OpaqueFunction(function=_nodes)])
