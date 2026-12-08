@@ -52,6 +52,15 @@ ament_target_dependencies(cbf_world_state_cpp
 target_compile_options(cbf_world_state_cpp PRIVATE -Wall -Wextra -ffp-contract=off)
 
 install(TARGETS cbf_control cbf_world_state_cpp DESTINATION lib/${PROJECT_NAME})
+
+add_executable(cbf_map_obstacles_cpp src/cbf_map_node.cpp)
+target_compile_features(cbf_map_obstacles_cpp PRIVATE cxx_std_17)
+target_include_directories(cbf_map_obstacles_cpp PRIVATE include)
+target_link_libraries(cbf_map_obstacles_cpp Eigen3::Eigen)
+ament_target_dependencies(cbf_map_obstacles_cpp
+  rclcpp geometry_msgs nav_msgs sensor_msgs visualization_msgs std_msgs tf2_ros)
+target_compile_options(cbf_map_obstacles_cpp PRIVATE -Wall -Wextra -ffp-contract=off)
+install(TARGETS cbf_map_obstacles_cpp DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 install(FILES README.md VALIDATION.md DESTINATION share/${PROJECT_NAME})
 
@@ -65,6 +74,12 @@ if(BUILD_TESTING)
   if(TARGET test_cbf_math)
     target_compile_features(test_cbf_math PRIVATE cxx_std_17)
     target_include_directories(test_cbf_math PRIVATE include)
+  endif()
+  ament_add_gtest(test_map_core test/test_map_core.cpp)
+  if(TARGET test_map_core)
+    target_compile_features(test_map_core PRIVATE cxx_std_17)
+    target_include_directories(test_map_core PRIVATE include)
+    target_link_libraries(test_map_core Eigen3::Eigen)
   endif()
   ament_add_gtest(test_world_core test/test_world_core.cpp)
   if(TARGET test_world_core)

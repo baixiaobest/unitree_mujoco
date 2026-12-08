@@ -289,10 +289,12 @@ def _make_runtime_nodes(context, mode: str):
             name="cbf_world_state", output="screen",
             parameters=[cbf_config, {"global_frame": corrected_map_frame, "map_rear_obstacles": map_obstacles}],
             condition=IfCondition(LaunchConfiguration("cbf"))),
-        *([AffinityNode(package="go2_dds_ros2_bridge", executable="cbf_map_obstacles",
+        *([AffinityNode(
+                package="go2_cbf_control" if backend == "cpp" else "go2_dds_ros2_bridge",
+                executable="cbf_map_obstacles_cpp" if backend == "cpp" else "cbf_map_obstacles",
                 name="cbf_map_obstacles", output="screen",
                 # Small repeated NumPy matrix operations otherwise wake the full OpenBLAS pool.
-                additional_env={"OPENBLAS_NUM_THREADS": "1"},
+                additional_env={} if backend == "cpp" else {"OPENBLAS_NUM_THREADS": "1"},
                 parameters=[
                     LaunchConfiguration("cbf_map_obstacles_config"), {"map_path": map_path},
                 ])]

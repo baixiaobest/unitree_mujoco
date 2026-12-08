@@ -62,6 +62,59 @@ controller, which ages a snapshot from `header.stamp`, not from arrival time.
 Set `publish_on_change:=false` to restore the Python node's publish-every-tick
 behavior.
 
+## Native map-obstacle node
+
+`cbf_map_obstacles` is also implemented twice. The Python node lives in
+`go2_dds_ros2_bridge` and stays the reference. The native node lives here as
+`cbf_map_obstacles_cpp` (`src/cbf_map_node.cpp`, pure geometry in
+`include/go2_cbf_control/map_core.hpp`) and is selected by `backend:=cpp`.
+Both consume the same localization PCD and publish the same four topics, so
+`cbf_world_state` cannot tell them apart.
+
+Why the port matters. The Python node spent ~66% of one Jetson core while the
+robot stood still: ~15 ms per 10 Hz tick was NumPy call overhead inside an
+80-iteration RANSAC loop (`rng.choice(n, 3, replace=False)` alone permuted 1432
+indices per iteration), ~6 ms built a floor `MarkerArray` for a topic with no
+subscribers, and everything was recomputed although the map is static and the
+pose moves at most 10 cm per tick.
+
+The native node differs in three ways:
+
+- **Scalar C++ RANSAC.** 80 fixed-seed iterations with no per-iteration
+  temporaries, a hash-grid support filter instead of a rebuilt `cKDTree`, and a
+  dense 2D grid over the map built once at load time. The full pipeline is
+  microseconds instead of tens of milliseconds.
+- **Recompute gated on motion.** The floor plane and rear set are reused until
+  the pose moves `recompute_translation_m`, turns `recompute_rotation_deg`, or
+  `max_recompute_period_s` elapses.
+- **Publishing decoupled from recomputation.** `/cbf/map_rear_obstacles` is still
+  refreshed every tick from the cached result, because `cbf_world_state` drops
+  map obstacles whose stamp is older than 200 ms. Only the geometry is cached,
+  never the freshness. Each cloud is skipped entirely when its topic has no
+  subscriber, so the floor marker and the two debug clouds cost nothing in the
+  normal stack.
+
+Extra parameters, all optional and defaulted in
+`go2_dds_ros2_bridge/config/cbf_map_obstacles.yaml`:
+
+| parameter | default | meaning |
+| --- | --- | --- |
+| `recompute_translation_m` | 0.05 | pose translation that invalidates the cache |
+| `recompute_rotation_deg` | 2.0 | attitude change that invalidates the cache |
+| `max_recompute_period_s` | 1.0 | safety refresh when the motion gate never trips |
+| `debug_publish_rate_hz` | 5.0 | rate of the filtered/rejected debug clouds |
+| `publish_floor_markers` | true | build `/cbf/map_floor` when subscribed |
+| `map_grid_cell_m` | 1.0 | cell size of the static map index |
+| `ransac_iterations` | 80 | RANSAC budget (matches the Python reference) |
+| `ransac_seed` | 42 | RANSAC seed (the draw order differs from numpy) |
+
+The C++ RANSAC draws a different sample stream than numpy, so the parity test
+in `go2_dds_ros2_bridge/test/test_cbf_map_cpp_parity.py` compares geometry: exact
+plane/point equality on the deterministic fixtures, and ≤0.2° normal angle,
+≤5 mm offset and 95% rear-point agreement on randomized maps. Unit tests live in
+`test/test_map_core.cpp`; the ROS integration test is
+`go2_dds_ros2_bridge/test/test_cbf_map_cpp_ros.py`.
+
 ## Time contract
 
 The snapshot is evaluated at the newest velocity sample for which pose history

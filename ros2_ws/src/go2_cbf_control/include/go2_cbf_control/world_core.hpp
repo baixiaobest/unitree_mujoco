@@ -14,13 +14,12 @@
 
 #include <Eigen/Dense>
 
+#include "go2_cbf_control/frames.hpp"
+
 namespace go2_cbf_control {
 
-// Mirrors go2_dds_ros2_bridge.tf_utils.DEFAULT_LIDAR_TF_XYZ.
-inline constexpr std::array<double, 3> kDefaultLidarTfXyz = {0.3183, 0.00482, -0.1};
 inline constexpr std::size_t kWorldFrontBins = 128;
 inline constexpr std::size_t kWorldRearBins = 64;
-inline constexpr double kPi = 3.14159265358979323846;
 
 struct PoseSample {
   int64_t stamp_ns{};
@@ -49,18 +48,7 @@ struct AlignedState {
 
 // Same expression as tf_utils.rotation_matrix_from_quaternion_xyzw so the
 // parity test can compare against numpy without a reordering difference.
-inline Eigen::Matrix3d rotation_matrix_from_quaternion_xyzw(
-  const double qx, const double qy, const double qz, const double qw) {
-  const double xx = qx * qx, yy = qy * qy, zz = qz * qz;
-  const double xy = qx * qy, xz = qx * qz, yz = qy * qz;
-  const double wx = qw * qx, wy = qw * qy, wz = qw * qz;
-  Eigen::Matrix3d rotation;
-  rotation <<
-    1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy),
-    2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx),
-    2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy);
-  return rotation;
-}
+// Declared in frames.hpp.
 
 // Bounded interpolation bracket over [begin, end). An exact sample does not
 // interpolate across a gap; a stamp outside the range is never extrapolated.

@@ -171,9 +171,12 @@ legacy bridges are not coordinated. A live but hung bridge is not auto-restarted
 
 Launch with `backend:=cpp` (default) or `backend:=python`. This selects the shared
 IMU bridge and, in Fast LIO launches, the clock-offset, temporal LiDAR and navigation nodes.
-It also selects the CBF world-state node: `cbf_world_state_cpp` from `go2_cbf_control`
-under `backend:=cpp`, and the Python `cbf_world_state` from this package under
-`backend:=python`. The other CBF nodes (predictor, mapped rear obstacles) remain Python only.
+It also selects the CBF world-state and mapped-obstacle nodes:
+`cbf_world_state_cpp` and `cbf_map_obstacles_cpp` from `go2_cbf_control` under
+`backend:=cpp`, and the Python `cbf_world_state` / `cbf_map_obstacles` from this
+package under `backend:=python`. The velocity predictor remains Python only.
+See the native map-obstacle section in `go2_cbf_control/README.md` for the
+motion-gated recomputation and the extra `cbf_map_obstacles` parameters.
 The native navigation build also requires PyTorch headers and libraries from the selected Python interpreter.
 Set `torch_threads` and `profile` in the navigation parameters to control PyTorch CPU threads and optional timing logs.
 All native backends are built inside `go2_dds_ros2_bridge`.

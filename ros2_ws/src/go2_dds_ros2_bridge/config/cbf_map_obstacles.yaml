@@ -15,3 +15,22 @@ cbf_map_obstacles:
     min_support_points: 3
     # Stop publishing map candidates when localized odometry is stale.
     max_pose_age_s: 0.2
+    # --- native node only (cbf_map_obstacles_cpp) -----------------------------
+    # Reuse the cached floor plane and rear set until the pose moved this far or
+    # turned this much. Publishing stays decoupled: /cbf/map_rear_obstacles is
+    # still refreshed every tick because cbf_world_state drops stamps older than
+    # 200 ms.
+    recompute_translation_m: 0.05
+    recompute_rotation_deg: 2.0
+    # Bound slow drift when the motion gate never trips.
+    max_recompute_period_s: 1.0
+    # The two debug clouds have a consumer, but RViz does not need 10 Hz.
+    debug_publish_rate_hz: 5.0
+    # /cbf/map_floor has no subscriber in the stack; building it costs ~6 ms in
+    # Python, so it is skipped until something subscribes.
+    publish_floor_markers: true
+    # Spatial index over the preloaded voxel map.
+    map_grid_cell_m: 1.0
+    # RANSAC budget: 80 iterations with the numpy reference seed.
+    ransac_iterations: 80
+    ransac_seed: 42
