@@ -43,7 +43,6 @@ if(GO2_BUILD_CPP_BRIDGES)
       BUILD_RPATH "${GO2_CYCLONEDDS_LIBRARY_DIR}"
       INSTALL_RPATH "${GO2_CYCLONEDDS_LIBRARY_DIR};$<TARGET_FILE_DIR:ddsc>")
     install(TARGETS imu_bridge_cpp clock_offset_bridge_cpp DESTINATION lib/${PROJECT_NAME})
-    install(DIRECTORY cpp/imu/idl DESTINATION share/${PROJECT_NAME})
     if(BUILD_TESTING)
       find_package(ament_cmake_gtest REQUIRED)
       ament_add_gtest(test_cpp_imu_core cpp/imu/test/test_core.cpp)
