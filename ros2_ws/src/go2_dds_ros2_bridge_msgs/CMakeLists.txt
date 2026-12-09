@@ -12,6 +12,8 @@ find_package(diagnostic_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/LearnedMotion.msg"
+  "msg/CbfSolveTrace.msg"
+  "msg/CbfSolveTraceBatch.msg"
   "msg/CbfScan.msg"
   "msg/CbfScan3D.msg"
   "msg/CbfWorldScan.msg"

@@ -1,8 +1,11 @@
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -25,6 +28,7 @@
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_control_snapshot.hpp>
+#include <go2_dds_ros2_bridge_msgs/msg/cbf_solve_trace_batch.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_dynamic_snapshot.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_world_scan.hpp>
 #include <osqp.h>
@@ -39,6 +43,12 @@ using namespace go2_cbf_control;
 class CbfControlNode final : public rclcpp::Node {
  public:
   CbfControlNode() : Node("cbf_control"), config_(read_config()), qp_(config_) {
+    trace_enabled_ = declare_parameter<bool>("trace_enabled", false);
+    if (trace_enabled_) {
+      trace_buffer_ = std::make_unique<TraceBuffer>();
+      trace_pub_ = create_publisher<go2_dds_ros2_bridge_msgs::msg::CbfSolveTraceBatch>(
+        "/cbf/solve_trace", rclcpp::QoS(10).best_effort());
+    }
     rear_quota_ = declare_parameter<bool>("reserve_rear_slots", false);
     if (config_.fallback_linear_decel_mps2 <= 0.0 || config_.fallback_yaw_decel_radps2 <= 0.0) {
       throw std::runtime_error(
@@ -86,13 +96,83 @@ class CbfControlNode final : public rclcpp::Node {
       std::chrono::milliseconds(100), std::bind(&CbfControlNode::publish_debug, this), debug_group_,
       get_node_base_interface().get(), get_node_timers_interface().get());
     last_control_ = Clock::now();
+    if (trace_enabled_) trace_thread_ = std::thread([this] { trace_worker(); });
     RCLCPP_INFO(
       get_logger(), "%s CBF active: %.1f Hz, OSQP limit=%.3f ms, publish deadline=%.3f ms.",
       config_.cbf_mode.c_str(), config_.control_hz, config_.solver_time_limit_s * 1e3,
       config_.publish_deadline_s * 1e3);
   }
 
+  ~CbfControlNode() override {
+    trace_stop_.store(true, std::memory_order_relaxed);
+    if (trace_thread_.joinable()) trace_thread_.join();
+  }
+
  private:
+  struct TraceRecord {
+    builtin_interfaces::msg::Time stamp{};
+    uint64_t sequence{};
+    uint32_t scan_sequence{};
+    char session[128]{}, status[64]{}, fallback[128]{};
+    bool input_valid{}, has_candidate{}, solved{};
+    double robot_x{}, robot_y{}, yaw{}, vx{}, vy{}, policy_x{}, policy_y{};
+    double command_x{}, command_y{}, command_yaw{}, nominal_x{}, nominal_y{}, ux{}, uy{};
+    double margin{}, scan_age{}, state_age{}, policy_age{}, solve_time{}, control_time{};
+    double max_slack{};
+    std::array<Point, kCandidateBins> candidates{};
+    std::array<Point, kMaxPoints> selected{};
+    std::array<double, kMaxPoints> slack{};
+    int candidate_count{}, selected_count{};
+  };
+  struct TraceBuffer {
+    static constexpr size_t capacity = 256;
+    std::array<TraceRecord, capacity> records{};
+    std::atomic<size_t> write{0}, read{0};
+    std::atomic<uint64_t> dropped{0};
+  };
+  void trace_worker() {
+    using Batch = go2_dds_ros2_bridge_msgs::msg::CbfSolveTraceBatch;
+    while (!trace_stop_.load(std::memory_order_relaxed)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      Batch batch;
+      batch.header.stamp = now();
+      auto & buffer = *trace_buffer_;
+      size_t read = buffer.read.load(std::memory_order_relaxed);
+      const size_t end = buffer.write.load(std::memory_order_acquire);
+      while (read != end) {
+        const auto & item = buffer.records[read % TraceBuffer::capacity];
+        go2_dds_ros2_bridge_msgs::msg::CbfSolveTrace out;
+        out.stamp = item.stamp; out.sequence = item.sequence; out.scan_sequence = item.scan_sequence;
+        out.session = item.session; out.status = item.status; out.fallback_reason = item.fallback;
+        out.input_valid = item.input_valid; out.has_candidate = item.has_candidate; out.solved = item.solved;
+        out.robot_x = item.robot_x; out.robot_y = item.robot_y; out.yaw = item.yaw;
+        out.measured_vx = item.vx; out.measured_vy = item.vy; out.policy_x = item.policy_x; out.policy_y = item.policy_y;
+        out.command_x = item.command_x; out.command_y = item.command_y; out.command_yaw = item.command_yaw;
+        out.nominal_x = item.nominal_x; out.nominal_y = item.nominal_y; out.solution_x = item.ux; out.solution_y = item.uy;
+        out.margin = item.margin; out.gamma1 = config_.gamma1; out.gamma2 = config_.gamma2;
+        out.max_slack = item.max_slack; out.scan_age = item.scan_age; out.state_age = item.state_age;
+        out.policy_age = item.policy_age; out.solve_time = item.solve_time; out.control_time = item.control_time;
+        for (int i = 0; i < item.candidate_count; ++i) {
+          out.candidate_x.push_back(item.candidates[i].x); out.candidate_y.push_back(item.candidates[i].y);
+        }
+        for (int i = 0; i < item.selected_count; ++i) {
+          const auto & point = item.selected[i];
+          const double rx = item.robot_x - point.x, ry = item.robot_y - point.y;
+          out.selected_x.push_back(point.x); out.selected_y.push_back(point.y); out.selected_static.push_back(point.is_static);
+          out.obstacle_vx.push_back(point.velocity_x); out.obstacle_vy.push_back(point.velocity_y);
+          out.row_a_x.push_back(2.0 * rx); out.row_a_y.push_back(2.0 * ry);
+          out.row_b.push_back(dynamic_barrier_offset(rx, ry, item.vx, item.vy, point.velocity_x, point.velocity_y,
+                                                   config_.gamma1, config_.gamma2, item.margin));
+          out.slack.push_back(item.slack[i]);
+        }
+        batch.records.push_back(std::move(out));
+        ++read;
+      }
+      buffer.read.store(read, std::memory_order_release);
+      batch.dropped_records = buffer.dropped.load(std::memory_order_relaxed);
+      if (!batch.records.empty()) trace_pub_->publish(batch);
+    }
+  }
   Config read_config() {
     Config config;
     config.policy_topic = declare_parameter<std::string>("policy_topic", "/policy_vel");
@@ -487,6 +567,34 @@ class CbfControlNode final : public rclcpp::Node {
       for (int i = 0; i < selected_count; ++i) { selected[i].x += scan->robot_xy_m[0]; selected[i].y += scan->robot_xy_m[1]; }
 
     }
+    if (trace_enabled_) {
+      auto & buffer = *trace_buffer_;
+      const size_t write = buffer.write.load(std::memory_order_relaxed);
+      const uint64_t sequence = trace_sequence_++;
+      if (write - buffer.read.load(std::memory_order_acquire) >= TraceBuffer::capacity) {
+        buffer.dropped.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        auto & item = buffer.records[write % TraceBuffer::capacity];
+        item.stamp = now(); item.sequence = sequence;
+        item.scan_sequence = scan ? scan->scan.sequence : 0;
+        std::snprintf(item.session, sizeof(item.session), "%s", scan ? scan->session_id.c_str() : "");
+        std::snprintf(item.status, sizeof(item.status), "%s", result.status_text.c_str());
+        std::snprintf(item.fallback, sizeof(item.fallback), "%s", fallback_reason);
+        item.input_valid = scan && scan->valid; item.has_candidate = result.has_candidate; item.solved = result.solved;
+        item.robot_x = scan ? scan->robot_xy_m[0] : 0.0; item.robot_y = scan ? scan->robot_xy_m[1] : 0.0;
+        item.yaw = yaw; item.vx = scan ? scan->velocity_xy_mps[0] : 0.0; item.vy = scan ? scan->velocity_xy_mps[1] : 0.0;
+        item.policy_x = policy ? policy->twist.linear.x : 0.0; item.policy_y = policy ? policy->twist.linear.y : 0.0;
+        item.command_x = command_x; item.command_y = command_y; item.command_yaw = command_wz;
+        item.nominal_x = cy * nominal_x - sy * nominal_y; item.nominal_y = sy * nominal_x + cy * nominal_y;
+        item.ux = result.u_x; item.uy = result.u_y; item.margin = margin;
+        item.scan_age = scan_age; item.state_age = velocity_age; item.policy_age = policy_age;
+        item.solve_time = result.solve_time_s; item.control_time = elapsed_s; item.max_slack = result.max_slack;
+        item.candidate_count = candidate_count; item.selected_count = selected_count;
+        std::copy_n(candidates.begin(), candidate_count, item.candidates.begin());
+        std::copy_n(selected.begin(), selected_count, item.selected.begin()); item.slack = result.slack;
+        buffer.write.store(write + 1, std::memory_order_release);
+      }
+    }
     update_debug(policy_age, velocity_age, scan_age, margin, in_goal_region, policy ? policy->twist.linear.x : 0.0,
       policy ? policy->twist.linear.y : 0.0, policy ? policy->twist.angular.z : 0.0,
       filtered_policy_x_, filtered_policy_y_,
@@ -741,6 +849,12 @@ class CbfControlNode final : public rclcpp::Node {
     std::array<Point, kMaxPoints> selected{}; int selected_count{};
   };
 
+  bool trace_enabled_{};
+  std::unique_ptr<TraceBuffer> trace_buffer_;
+  std::atomic<bool> trace_stop_{false};
+  std::thread trace_thread_;
+  uint64_t trace_sequence_{};
+  rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfSolveTraceBatch>::SharedPtr trace_pub_;
   std::string active_session_;
   bool rear_quota_{};
   Config config_;

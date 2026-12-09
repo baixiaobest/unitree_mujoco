@@ -282,3 +282,22 @@ MuJoCo tests load the actual Go2 model and evaluate 1,500 prescribed poses over
 stationary, approaching, retreating, lateral, turning, and combined trajectories.
 These are kinematic transform regressions, **not closed-loop locomotion or
 stopping-distance tests**. Hardware replay and stopping validation remain separate.
+
+## Record CBF solves
+
+Launch localization with `cbf_trace:=true` to enable per-cycle tracing (disabled by default).
+Record a bag while testing:
+
+```bash
+ros2 bag record -o cbf_debug /cbf/solve_trace /cbf/snapshot /Odometry /tf /tf_static
+```
+
+Open the bag with ROS and the workspace sourced:
+
+```bash
+python3 src/go2_dds_ros2_bridge/scripts/analyze_fast_lio_bag.py cbf_debug
+```
+
+Select **CBF replay**. Traces are batched at 10 Hz; sequence gaps and the drop
+count identify missing cycles. Distance is from the robot center to a selected
+return, not measured body clearance. Leave tracing disabled for deployment.

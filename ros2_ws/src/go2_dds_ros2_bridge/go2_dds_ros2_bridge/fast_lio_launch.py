@@ -316,7 +316,8 @@ def _make_runtime_nodes(context, mode: str):
             executable="cbf_control",
             name="cbf_control",
             output="screen",
-            parameters=[cbf_config, {"reserve_rear_slots": map_obstacles}],
+            parameters=[cbf_config, {"reserve_rear_slots": map_obstacles,
+                                     "trace_enabled": LaunchConfiguration("cbf_trace").perform(context).lower() in ("true", "1", "yes")}],
             condition=IfCondition(LaunchConfiguration("cbf")),
         ),
         AffinityNode(
@@ -498,6 +499,10 @@ def generate_launch_description(mode: str = "odometry") -> LaunchDescription:
                 "cbf",
                 default_value="true",
                 description="Route navigation through the native static CBF controller (default). Set false to use legacy direct /cmd_vel navigation.",
+            ),
+            DeclareLaunchArgument(
+                "cbf_trace", default_value="false",
+                description="Record per-cycle CBF solves on /cbf/solve_trace.",
             ),
             DeclareLaunchArgument(
                 "cbf_config",

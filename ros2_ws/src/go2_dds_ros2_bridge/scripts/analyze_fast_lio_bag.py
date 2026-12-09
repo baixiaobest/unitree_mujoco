@@ -132,6 +132,57 @@ def read_bag(bag, diagnostics_topic, imu_topic, odometry_topic, match_debug_topi
             messages.get(VELOCITY_FUSION_TOPIC, []))
 
 
+def read_cbf_trace(bag):
+    """Read complete per-cycle trace batches; return [] for older bags."""
+    import rosbag2_py
+    from rclpy.serialization import deserialize_message
+    from rosidl_runtime_py.utilities import get_message
+    import yaml
+    metadata = yaml.safe_load((Path(bag) / "metadata.yaml").read_text())["rosbag2_bagfile_information"]
+    reader = rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=str(bag), storage_id=metadata["storage_identifier"]),
+                rosbag2_py.ConverterOptions(input_serialization_format="cdr", output_serialization_format="cdr"))
+    types = {item.name: item.type for item in reader.get_all_topics_and_types()}
+    topic = "/cbf/solve_trace"
+    if topic not in types:
+        return []
+    if types[topic] != "go2_dds_ros2_bridge_msgs/msg/CbfSolveTraceBatch":
+        raise ValueError("Unexpected CBF trace message type: " + types[topic])
+    cls = get_message(types[topic])
+    records = []
+    while reader.has_next():
+        name, serialized, _ = reader.read_next()
+        if name == topic:
+            batch = deserialize_message(serialized, cls)
+            records.extend((record, int(batch.dropped_records)) for record in batch.records)
+    return sorted(records, key=lambda item: stamp_seconds(item[0].stamp))
+
+
+def cbf_frame(record, dropped):
+    def finite(value):
+        return float(value) if math.isfinite(value) else None
+    points = []
+    for i, (x, y) in enumerate(zip(record.selected_x, record.selected_y)):
+        residual = (record.row_a_x[i] * record.solution_x + record.row_a_y[i] * record.solution_y +
+                    record.row_b[i]) if record.has_candidate else None
+        points.append({"x": x, "y": y, "static": record.selected_static[i],
+                       "a": [record.row_a_x[i], record.row_a_y[i]], "b": record.row_b[i],
+                       "residual": finite(residual) if residual is not None else None,
+                       "relaxed": finite(residual + record.slack[i]) if residual is not None else None,
+                       "slack": record.slack[i], "distance": math.hypot(x-record.robot_x, y-record.robot_y)})
+    return {"time": stamp_seconds(record.stamp), "sequence": record.sequence, "scan_sequence": record.scan_sequence,
+            "session": record.session, "dropped": dropped, "valid": record.input_valid,
+            "robot": [record.robot_x, record.robot_y, record.yaw], "margin": record.margin,
+            "candidates": list(zip(record.candidate_x, record.candidate_y)), "selected": points,
+            "measured": [record.measured_vx, record.measured_vy], "policy": [record.policy_x, record.policy_y],
+            "command": [record.command_x, record.command_y], "nominal": [record.nominal_x, record.nominal_y],
+            "solution": [record.solution_x, record.solution_y] if record.has_candidate else None,
+            "status": record.status, "fallback": record.fallback_reason, "solved": record.solved,
+            "scan_age": finite(record.scan_age), "state_age": finite(record.state_age),
+            "policy_age": finite(record.policy_age), "solve_time": finite(record.solve_time),
+            "control_time": finite(record.control_time)}
+
+
 def read_comparison_odometry(bag, topic=ODOMETRY_TOPIC):
     """Read only the second bag's estimates; its large scan debug data is unnecessary."""
     try:
@@ -814,7 +865,7 @@ section label{margin:0 .5rem}section input[type=number]{width:5em}
 <button class="series-tab" data-category="learned">Learned odometry</button>
 <button class="series-tab" data-category="fusion">Velocity fusion</button>
 <button class="series-tab" data-category="comparison" id="tab-comparison" hidden>Compare estimates</button>
-<button id="tab-match" hidden>3D scan match</button></nav>
+<button id="tab-match" hidden>3D scan match</button><button id="tab-cbf" hidden>CBF replay</button></nav>
 <main id="series-panel" hidden><div id="series-status" aria-live="polite"></div><div id="plots"></div>
 <p>Each plot has its own trailing smoothing window. Set it to 1 for raw data.
 These signals describe estimator consistency; absolute accuracy requires ground truth.</p></main>
@@ -845,6 +896,10 @@ These signals describe estimator consistency; absolute accuracy requires ground 
 <button type="submit">Show in map</button></form>
 <span id="match-status">Click a matched return or enter its number.</span></div>
 <div id="match-plot"></div></main>
+<main id="cbf-panel" hidden><h2>CBF solve replay</h2>
+<div class="row"><button id="cbf-prev">←</button><input type="range" id="cbf-slider" min="0" value="0"><button id="cbf-next">→</button><span id="cbf-summary"></span></div>
+<p>Obstacle distance is measured from the robot center, not physical body clearance. Policy and command arrows are rotated from body frame into cbf_world.</p>
+<div id="cbf-spatial" style="height:550px"></div><div id="cbf-constraints" style="height:450px"></div><div id="cbf-timeline" style="height:350px"></div></main>
 <script src="/app.js"></script></body></html>"""
 
 
@@ -910,7 +965,7 @@ async function showSeries(category){
   if(hoverFrame)cancelAnimationFrame(hoverFrame);
   hoverFrame=0;hoverTime=null;hoverSource=null;
   activeTab=category;
-  $('series-panel').hidden=false;$('match-panel').hidden=true;
+  $('series-panel').hidden=false;$('match-panel').hidden=true;$('cbf-panel').hidden=true;
   document.querySelectorAll('nav button').forEach(button=>button.classList.toggle('active',
     button.dataset.category===category));
   for(const [key,view] of seriesCache){view.panel.hidden=key!==category}
@@ -1142,12 +1197,34 @@ document.querySelectorAll('.series-tab').forEach(button=>button.addEventListener
   ()=>showSeries(button.dataset.category)));
 let matchesInitialized=false;
 $('tab-match').addEventListener('click',async()=>{
-  $('series-panel').hidden=true;$('match-panel').hidden=false;
+  $('series-panel').hidden=true;$('match-panel').hidden=false;$('cbf-panel').hidden=true;
   activeTab='match';
   document.querySelectorAll('nav button').forEach(button=>button.classList.toggle('active',button.id==='tab-match'));
   if(!matchesInitialized){matchesInitialized=true;try{await initMatches()}catch(error){$('scan-summary').textContent='Error: '+error.message}}
   else if(plotReady)Plotly.Plots.resize(mapPlot);
 });
+let cbfInfo=null;
+async function cbfDraw(index){
+  index=Math.max(0,Math.min(cbfInfo.count-1,index)); $('cbf-slider').value=index;
+  const f=await request('/api/cbf/'+index); const [x,y,yaw]=f.robot;
+  $('cbf-summary').textContent=`Cycle ${index+1}/${cbfInfo.count} · seq ${f.sequence} · scan ${f.scan_sequence} · ${f.status} · ${f.fallback} · dropped ${f.dropped} · sequence gaps ${cbfInfo.gaps.length}`;
+  const c=Math.cos(yaw),s=Math.sin(yaw), arrow=(v,name,color,body)=>({x:[x,x+(body?c*v[0]-s*v[1]:v[0])],y:[y,y+(body?s*v[0]+c*v[1]:v[1])],mode:'lines+markers',name,line:{color,width:3}});
+  const spatial=[{x:cbfInfo.path_x,y:cbfInfo.path_y,mode:'lines',name:'Recorded path',line:{color:'#6495ed'}},{x:f.candidates.map(p=>p[0]),y:f.candidates.map(p=>p[1]),mode:'markers',name:'Candidates',marker:{size:5,color:'#aaa'}},
+    {x:f.selected.map(p=>p.x),y:f.selected.map(p=>p.y),mode:'markers',name:'Selected',marker:{size:10,color:f.selected.map(p=>p.residual===null?0:p.residual),colorscale:'RdYlGn',showscale:true},text:f.selected.map(p=>`distance ${p.distance.toFixed(3)} m<br>residual ${p.residual}<br>with slack ${p.relaxed}<br>slack ${p.slack}`),hoverinfo:'text'},
+    {x:[x],y:[y],mode:'markers',name:'Robot center',marker:{size:12,color:'blue'}}, arrow(f.measured,'Measured velocity','blue',false),arrow(f.policy,'Policy velocity','orange',true),arrow(f.command,'Published command','green',true)];
+  Plotly.react('cbf-spatial',spatial,{title:'Observed obstacles and velocities (cbf_world)',xaxis:{title:'x (m)',scaleanchor:'y'},yaxis:{title:'y (m)'},shapes:[{type:'circle',x0:x-f.margin,x1:x+f.margin,y0:y-f.margin,y1:y+f.margin,line:{color:'red',dash:'dash'}}]});
+  const grid=Array.from({length:61},(_,i)=>-2+4*i/60);
+  const feasible=grid.map(ay=>grid.map(ax=>f.selected.every(p=>p.a[0]*ax+p.a[1]*ay+p.b>=0)?1:0));
+  const curves=[{x:grid,y:grid,z:feasible,type:'heatmap',colorscale:[[0,'#ffe5e5'],[1,'#d9f5df']],showscale:false,hoverinfo:'skip',name:'Unrelaxed feasible region'}, ...f.selected.map((p,i)=>({x:[-2,2],y:[-2,2].map(v=>Math.abs(p.a[1])>1e-9?(-p.b-p.a[0]*v)/p.a[1]:null),mode:'lines',name:'row '+i,showlegend:false,line:{color:p.residual!==null&&p.residual<0?'red':'#aaa'},text:`a=${p.a}, b=${p.b}`,hoverinfo:'text'}))];
+  curves.push({x:[f.nominal[0]],y:[f.nominal[1]],mode:'markers',name:'Nominal acceleration',marker:{color:'orange',size:10}});
+  if(f.solution)curves.push({x:[f.solution[0]],y:[f.solution[1]],mode:'markers',name:'QP solution',marker:{color:'green',size:10}});
+  Plotly.react('cbf-constraints',curves,{title:'Unrelaxed barrier region (world acceleration); acceleration bounds excluded',xaxis:{title:'ax (m/s²)',range:[-2,2]},yaxis:{title:'ay (m/s²)',range:[-2,2]}});
+  Plotly.react('cbf-timeline',[{x:cbfInfo.times,y:cbfInfo.clearance,name:'Closest selected point (m)'},{x:cbfInfo.times,y:cbfInfo.residual,name:'Minimum residual'},{x:cbfInfo.times,y:cbfInfo.scan_age,name:'Scan age (s)'},{x:cbfInfo.times,y:cbfInfo.state_age,name:'State age (s)'},{x:cbfInfo.times,y:cbfInfo.policy_age,name:'Policy age (s)'}],{title:'Recorded CBF cycles',shapes:[{type:'line',x0:f.time,x1:f.time,y0:0,y1:1,yref:'paper',line:{color:'red'}}]});
+}
+$('tab-cbf').addEventListener('click',async()=>{ $('series-panel').hidden=true;$('match-panel').hidden=true;$('cbf-panel').hidden=false;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.id==='tab-cbf'));try{if(!cbfInfo){cbfInfo=await request('/api/cbf');$('cbf-slider').max=cbfInfo.count-1}await cbfDraw(Number($('cbf-slider').value))}catch(e){$('cbf-summary').textContent='Error: '+e.message}});
+$('cbf-slider').addEventListener('input',e=>cbfDraw(Number(e.target.value)));
+$('cbf-prev').addEventListener('click',()=>cbfDraw(Number($('cbf-slider').value)-1));
+$('cbf-next').addEventListener('click',()=>cbfDraw(Number($('cbf-slider').value)+1));
 $('scan-slider').addEventListener('change',event=>chooseScan(Number(event.target.value)));
 $('scan-select').addEventListener('change',event=>chooseScan(Number(event.target.value)));
 $('scan-prev').addEventListener('click',()=>chooseScan(Number($('scan-slider').value)-1));
@@ -1239,6 +1316,8 @@ async function initializeApp(){
   $('initial-map-path').value=config.map_pcd||'';
   if(!config.loaded){$('summary').textContent='Choose a ROS bag folder to begin.';return}
   document.querySelector('nav').hidden=false;
+  $('tab-cbf').hidden=!config.cbf_count;
+  if(config.cbf_only){$('tab-cbf').click();return}
   $('series-panel').hidden=false;
   await initSeries();
 }
@@ -1250,6 +1329,12 @@ def load_viewer(args, bag, compare_bag=None, map_pcd=None, previous=None):
     bag = Path(bag).expanduser().resolve()
     compare_bag = Path(compare_bag).expanduser().resolve() if compare_bag else None
     map_pcd = Path(map_pcd).expanduser().resolve() if map_pcd else None
+    cbf = read_cbf_trace(bag)
+    if cbf:
+        import yaml
+        topics = yaml.safe_load((bag / "metadata.yaml").read_text())["rosbag2_bagfile_information"]["topics_with_message_count"]
+        if not any(item["topic_metadata"]["name"] == args.diagnostics_topic for item in topics):
+            return {"bag": str(bag), "compare_bag": "", "map_pcd": "", "cbf": cbf, "cbf_only": True}
     if previous and previous["bag"] == str(bag) and previous["map_pcd"] == (str(map_pcd) if map_pcd else ""):
         data = previous["data"]
     else:
@@ -1300,7 +1385,7 @@ def load_viewer(args, bag, compare_bag=None, map_pcd=None, previous=None):
     return {"bag": str(bag), "compare_bag": str(compare_bag) if compare_bag else "",
             "map_pcd": str(map_pcd) if map_pcd else "", "data": data,
             "overview": overview, "plots": plot_payloads, "comparison_paths": comparison_paths,
-            "match_replay_path": match_replay_path}
+            "match_replay_path": match_replay_path, "cbf": cbf, "cbf_only": False}
 
 
 def browse_paths(raw_path, kind):
@@ -1342,7 +1427,12 @@ def serve_viewer(args):
             self.wfile.write(body)
 
         def json_response(self, value, status=200):
-            self.respond(json.dumps(value, separators=(",", ":"), allow_nan=False).encode(), status=status)
+            def clean(item):
+                if isinstance(item, float) and not math.isfinite(item): return None
+                if isinstance(item, dict): return {key: clean(val) for key, val in item.items()}
+                if isinstance(item, (list, tuple)): return [clean(val) for val in item]
+                return item
+            self.respond(json.dumps(clean(value), separators=(",", ":"), allow_nan=False).encode(), status=status)
 
         def do_GET(self):
             parsed = urlparse(self.path)
@@ -1356,7 +1446,7 @@ def serve_viewer(args):
                 elif path == "/plotly.js":
                     self.respond(plotly_js, "text/javascript; charset=utf-8")
                 elif path == "/api/config":
-                    self.json_response({"loaded": current is not None,
+                    self.json_response({"loaded": current is not None, "cbf_count": len(current.get("cbf", [])) if current else 0, "cbf_only": current.get("cbf_only", False) if current else False,
                         "bag": current["bag"] if current else str(args.bag or ""),
                         "compare_bag": current["compare_bag"] if current else str(args.compare_bag or ""),
                         "map_pcd": current["map_pcd"] if current else str(args.map_pcd or "")})
@@ -1365,6 +1455,19 @@ def serve_viewer(args):
                     self.json_response(browse_paths(query.get("path", ["."])[0], query.get("kind", ["bag"])[0]))
                 elif current is None:
                     self.json_response({"error": "Load a baseline bag first"}, 409)
+                elif path == "/api/cbf":
+                    frames = [cbf_frame(*item) for item in current.get("cbf", [])]
+                    self.json_response({"count": len(frames), "times": [f["time"] for f in frames],
+                        "clearance": [min((p["distance"] for p in f["selected"]), default=None) for f in frames],
+                        "residual": [min((p["residual"] for p in f["selected"] if p["residual"] is not None), default=None) for f in frames],
+                        "gaps": [i for i in range(1, len(frames)) if frames[i]["sequence"] != frames[i-1]["sequence"] + 1],
+                        "scan_age": [f["scan_age"] for f in frames], "state_age": [f["state_age"] for f in frames], "policy_age": [f["policy_age"] for f in frames],
+                        "path_x": [f["robot"][0] if f["valid"] else None for f in frames], "path_y": [f["robot"][1] if f["valid"] else None for f in frames]})
+                elif path.startswith("/api/cbf/"):
+                    index = int(path.rsplit("/", 1)[1])
+                    if not 0 <= index < len(current.get("cbf", [])):
+                        raise ValueError("CBF cycle out of range")
+                    self.json_response(cbf_frame(*current["cbf"][index]))
                 elif path == "/api/overview":
                     self.respond(current["overview"])
                 elif path == "/api/comparison-paths" and current["comparison_paths"] is not None:
