@@ -94,15 +94,15 @@ class Go2Environment(Environment):
         self.laydown_pos_2 = torch.tensor([
             0.0, 1.2, -2.0,  # FR
             0.0, 1.2, -2.0,  # FL
-            0.2, 1.2, -2.4,  # RR
-            0.2, 1.2, -2.4   # RL
+            -0.3, 1.2, -2.4,  # RR
+            0.3, 1.2, -2.4   # RL
         ], device=self.device, dtype=torch.float32)
         
         self.laydown_pos_3 = torch.tensor([
             0.0, 1.45, -2.55,  # FR
             0.0, 1.45, -2.55,  # FL
-            0.2, 1.6, -2.8,  # RR: raise rear thigh to lower the belly
-            0.2, 1.6, -2.8   # RL
+            -0.3, 1.6, -2.8,  # RR: raise rear thigh to lower the belly
+            0.3, 1.6, -2.8   # RL
         ], device=self.device, dtype=torch.float32)
         
         # Durations (in steps)
