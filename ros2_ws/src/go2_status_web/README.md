@@ -33,7 +33,9 @@ per key, and publishes `go2_dds_ros2_bridge_msgs/MonitorStatus` at 10 Hz. The
 Python adapter opens a single subscription, so the executor sees ~10
 messages/second instead of ~200. Per-key and per-diagnostic-entry arrival stamps
 travel with the aggregate, so the UI still ages each field independently and a
-component that stops publishing goes stale on its own.
+component that stops publishing goes stale on its own. Receipt stamps use Unix
+wall time and the heartbeat runs on wall time, including when `use_sim_time` is
+enabled and `/clock` is paused.
 
 `/go2/teleop/joy` is published by the server and consumed by the locomotion
 controller; the server records what it published as its own `controller_input`

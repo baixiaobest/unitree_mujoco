@@ -94,8 +94,8 @@ class Go2Environment(Environment):
         self.laydown_pos_2 = torch.tensor([
             0.0, 1.2, -2.0,  # FR
             0.0, 1.2, -2.0,  # FL
-            0.0, 1.2, -2.4,  # RR
-            0.0, 1.2, -2.4   # RL
+            0.2, 1.2, -2.4,  # RR
+            0.2, 1.2, -2.4   # RL
         ], device=self.device, dtype=torch.float32)
         
         self.laydown_pos_3 = torch.tensor([

@@ -104,43 +104,43 @@ class MonitorAggregator final : public rclcpp::Node {
       "/go2/posture", qos,
       [this](std_msgs::msg::UInt8::ConstSharedPtr message) {
         posture_.value = *message;
-        posture_.received_at = to_stamp(now());
+        posture_.received_at = to_stamp(receipt_clock_.now());
       });
     mode_sub_ = create_subscription<std_msgs::msg::UInt8>(
       "/go2/locomotion_mode", qos,
       [this](std_msgs::msg::UInt8::ConstSharedPtr message) {
         mode_.value = *message;
-        mode_.received_at = to_stamp(now());
+        mode_.received_at = to_stamp(receipt_clock_.now());
       });
     joints_sub_ = create_subscription<sensor_msgs::msg::JointState>(
       "/joint_states", qos,
       [this](sensor_msgs::msg::JointState::ConstSharedPtr message) {
         joints_.value = *message;
-        joints_.received_at = to_stamp(now());
+        joints_.received_at = to_stamp(receipt_clock_.now());
       });
     imu_sub_ = create_subscription<sensor_msgs::msg::Imu>(
       "/go2/monitor/imu", qos,
       [this](sensor_msgs::msg::Imu::ConstSharedPtr message) {
         imu_.value = *message;
-        imu_.received_at = to_stamp(now());
+        imu_.received_at = to_stamp(receipt_clock_.now());
       });
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       "/odom", qos,
       [this](nav_msgs::msg::Odometry::ConstSharedPtr message) {
         odom_.value = *message;
-        odom_.received_at = to_stamp(now());
+        odom_.received_at = to_stamp(receipt_clock_.now());
       });
     active_command_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
       "/go2/active_cmd_vel", qos,
       [this](geometry_msgs::msg::TwistStamped::ConstSharedPtr message) {
         active_command_.value = *message;
-        active_command_.received_at = to_stamp(now());
+        active_command_.received_at = to_stamp(receipt_clock_.now());
       });
     navigation_command_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
       "/cmd_vel", qos,
       [this](geometry_msgs::msg::TwistStamped::ConstSharedPtr message) {
         navigation_command_.value = *message;
-        navigation_command_.received_at = to_stamp(now());
+        navigation_command_.received_at = to_stamp(receipt_clock_.now());
       });
     diagnostics_sub_ = create_subscription<diagnostic_msgs::msg::DiagnosticArray>(
       "/diagnostics", qos,
@@ -153,8 +153,9 @@ class MonitorAggregator final : public rclcpp::Node {
         merge_diagnostics(cbf_status_, message);
       });
 
-    timer_ = rclcpp::create_timer(
-      this, this->get_clock(), rclcpp::Duration::from_seconds(1.0 / rate_hz_),
+    timer_ = create_wall_timer(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::duration<double>(1.0 / rate_hz_)),
       [this]() { publish_aggregate(); });
   }
 
@@ -164,7 +165,7 @@ class MonitorAggregator final : public rclcpp::Node {
   void merge_diagnostics(
     DiagnosticSlot & slot,
     const diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr & message) {
-    const builtin_interfaces::msg::Time received = to_stamp(now());
+    const builtin_interfaces::msg::Time received = to_stamp(receipt_clock_.now());
     for (const diagnostic_msgs::msg::DiagnosticStatus & status : message->status) {
       slot.entries[status.name] = DiagnosticEntry{status, received};
     }
@@ -184,7 +185,7 @@ class MonitorAggregator final : public rclcpp::Node {
 
   void publish_aggregate() {
     if (publisher_->get_subscription_count() == 0) return;
-    message_.stamp = to_stamp(now());
+    message_.stamp = to_stamp(receipt_clock_.now());
 
     if (posture_.value) {
       message_.posture = posture_.value->data;
@@ -223,6 +224,9 @@ class MonitorAggregator final : public rclcpp::Node {
     publisher_->publish(message_);
   }
 
+  // JSON consumers compare these receipt stamps with Unix wall time, even
+  // when ROS time is simulated or paused. Heartbeats also run on wall time.
+  rclcpp::Clock receipt_clock_{RCL_SYSTEM_TIME};
   double rate_hz_{kDefaultRateHz};
 
   Slot<std_msgs::msg::UInt8> posture_;
