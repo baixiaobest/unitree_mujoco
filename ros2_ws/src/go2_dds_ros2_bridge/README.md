@@ -33,10 +33,13 @@ ros2 launch go2_dds_ros2_bridge fast_lio.launch.py run_mode:=hardware rviz:=true
 ros2 launch go2_dds_ros2_bridge fast_lio_mapping.launch.py \
   run_mode:=hardware navigation:=false cbf:=false rviz:=true
 
-# Resume mapping from a saved PCD; RViz will open in the map frame
+# Resume the latest mapping checkpoint; RViz opens in the map frame
 ros2 launch go2_dds_ros2_bridge fast_lio_mapping.launch.py \
   run_mode:=hardware navigation:=false cbf:=false rviz:=true \
-  checkpoint_map_path:=/absolute/path/to/map.pcd
+  resume:=true
+
+# Or resume a specific checkpoint (saved under the same name family)
+# Add checkpoint_map_path:=/absolute/path/to/test_map1.pcd instead of resume:=true.
 
 # Save the map while mapping is running (run in another terminal)
 ros2 service call /map_save std_srvs/srv/Trigger '{}'
@@ -124,11 +127,23 @@ returns). The localization RViz config shows retained points by default;
 enable **CBF Map Rejected Obstacles** to tune `support_radius_m` and
 `min_support_points` in `config/cbf_map_obstacles.yaml`.
 
+Fresh mapping publishes an identity transform from `map` to
+`camera_init_correct`, so RViz can use `map` as its fixed frame. The existing
+gravity and height correction remains between `camera_init_correct` and
+`camera_init`.
+
+During mapping, `/sparse_map` provides a visualization-only map at 1 Hz.
+Its `sparse_map_voxel_size` FAST-LIO parameter defaults to 0.1 m. The saved
+map retains its original density; `/prior_map` remains the ICP target.
+
 For resumed mapping, give an RViz **2D Pose Estimate** near the robot after the
 checkpoint appears. Mapping and map saving wait for a successful ICP match.
-The default output is `map_resumed.pcd` beside the checkpoint; pass
-`map_path:=/absolute/path/to/output.pcd` to choose another output. The input
-checkpoint is never overwritten. Send another pose estimate to pause mapping
+Each save creates the next numbered checkpoint, such as `mapping1.pcd`,
+`mapping2.pcd`, or `test_map2.pcd`, and updates `map.pcd` for localization.
+Existing numbered checkpoints are never overwritten. By default `resume:=true`
+loads the highest numbered `mapping` checkpoint in the map directory. Pass
+`map_path:=/absolute/path/to/map.pcd` to change the latest-map location.
+Send another pose estimate to pause mapping
 and realign against the accumulated map; a failed match keeps mapping paused.
 Use the same `/map_save` service to write the merged map. ICP does not provide
 continuous drift correction between pose estimates.

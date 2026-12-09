@@ -23,7 +23,10 @@ from go2_dds_ros2_bridge.tf_utils import (
     lidar_pose_in_imu_frame,
 )
 
+from go2_dds_ros2_bridge.map_checkpoints import latest_checkpoint
+
 DEFAULT_MAP_PATH = str(Path.home() / ".local" / "share" / "go2_fast_lio" / "maps" / "map.pcd")
+
 
 
 def _make_common_bridge_arguments(context) -> list[str]:
@@ -81,6 +84,8 @@ def _make_runtime_nodes(context, mode: str):
     localization = mode == "localization"
     map_path = LaunchConfiguration("map_path").perform(context).strip() if mode != "odometry" else ""
     checkpoint_map_path = LaunchConfiguration("checkpoint_map_path").perform(context).strip() if mode == "mapping" else ""
+    if mode == "mapping" and not checkpoint_map_path and LaunchConfiguration("resume").perform(context).lower() in ("true", "1", "yes"):
+        checkpoint_map_path = latest_checkpoint(Path(map_path).expanduser().parent)
     checkpoint_mapping = bool(checkpoint_map_path)
     imu_time_offset = 0.0
     if localization or checkpoint_mapping:
@@ -92,10 +97,6 @@ def _make_runtime_nodes(context, mode: str):
         checkpoint = Path(checkpoint_map_path).expanduser().resolve()
         if not checkpoint.is_file():
             raise ValueError(f"checkpoint_map_path does not exist: {checkpoint}")
-        if map_path == DEFAULT_MAP_PATH:
-            map_path = str(checkpoint.with_name(checkpoint.stem + "_resumed.pcd"))
-        if Path(map_path).expanduser().resolve() == checkpoint:
-            raise ValueError("Checkpoint input and mapping output must be different PCD files")
     if mode == "mapping":
         Path(map_path).parent.mkdir(parents=True, exist_ok=True)
     if localization and (not map_path or not Path(map_path).is_file()):
@@ -227,10 +228,18 @@ def _make_runtime_nodes(context, mode: str):
                 },
                 *([{"prior_map_path": checkpoint_map_path if checkpoint_mapping else map_path,
                     "map_file_path": map_path,
+                    "checkpoint_family_path": checkpoint_map_path if checkpoint_mapping else str(Path(map_path).with_name("mapping.pcd")),
                     "pcd_save.pcd_save_en": not localization,
                     "publish.map_en": not localization}] if map_path else []),
             ],
         ),
+        *([AffinityNode(
+            package="tf2_ros",
+            executable="static_transform_publisher",
+            name="go2_fresh_map_static_tf",
+            output="screen",
+            arguments=["0", "0", "0", "0", "0", "0", "map", corrected_map_frame],
+        )] if mode == "mapping" and not checkpoint_mapping and corrected_map_frame != "map" else []),
         AffinityNode(
             package="go2_dds_ros2_bridge",
             executable="fast_lio_frame_correction",
@@ -330,6 +339,10 @@ def generate_launch_description(mode: str = "odometry") -> LaunchDescription:
             description="Absolute PCD map path. Mapping creates its parent directory; localization reads the file.",
         ))
     if mode == "mapping":
+        mode_arguments.append(DeclareLaunchArgument(
+            "resume", default_value="false",
+            description="Resume from the latest numbered mapping checkpoint.",
+        ))
         mode_arguments.append(DeclareLaunchArgument(
             "checkpoint_map_path", default_value="",
             description="Existing PCD to resume mapping from; waits for an RViz 2D Pose Estimate.",
