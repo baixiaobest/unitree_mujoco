@@ -29,6 +29,7 @@
 
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_control_snapshot.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_solve_trace_batch.hpp>
+#include <go2_dds_ros2_bridge_msgs/msg/cbf_timing_trace_batch.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_dynamic_snapshot.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_world_scan.hpp>
 #include <osqp.h>
@@ -48,6 +49,8 @@ class CbfControlNode final : public rclcpp::Node {
       trace_buffer_ = std::make_unique<TraceBuffer>();
       trace_pub_ = create_publisher<go2_dds_ros2_bridge_msgs::msg::CbfSolveTraceBatch>(
         "/cbf/solve_trace", rclcpp::QoS(10).best_effort());
+      timing_pub_ = create_publisher<go2_dds_ros2_bridge_msgs::msg::CbfTimingTraceBatch>(
+        "/cbf/timing_trace", rclcpp::QoS(10).best_effort());
     }
     rear_quota_ = declare_parameter<bool>("reserve_rear_slots", false);
     if (config_.fallback_linear_decel_mps2 <= 0.0 || config_.fallback_yaw_decel_radps2 <= 0.0) {
@@ -118,6 +121,7 @@ class CbfControlNode final : public rclcpp::Node {
     double robot_x{}, robot_y{}, yaw{}, vx{}, vy{}, policy_x{}, policy_y{};
     double command_x{}, command_y{}, command_yaw{}, nominal_x{}, nominal_y{}, ux{}, uy{};
     double margin{}, scan_age{}, state_age{}, policy_age{}, solve_time{}, control_time{};
+    double timer_lateness{}, publish_duration{}, callback_to_publish{}, qp_update{};
     double max_slack{};
     std::array<Point, kCandidateBins> candidates{};
     std::array<Point, kMaxPoints> selected{};
@@ -136,6 +140,8 @@ class CbfControlNode final : public rclcpp::Node {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
       Batch batch;
       batch.header.stamp = now();
+      go2_dds_ros2_bridge_msgs::msg::CbfTimingTraceBatch timing_batch;
+      timing_batch.header = batch.header;
       auto & buffer = *trace_buffer_;
       size_t read = buffer.read.load(std::memory_order_relaxed);
       const size_t end = buffer.write.load(std::memory_order_acquire);
@@ -166,11 +172,21 @@ class CbfControlNode final : public rclcpp::Node {
           out.slack.push_back(item.slack[i]);
         }
         batch.records.push_back(std::move(out));
+        go2_dds_ros2_bridge_msgs::msg::CbfTimingTrace timing;
+        timing.stamp = item.stamp; timing.sequence = item.sequence;
+        timing.timer_lateness = item.timer_lateness;
+        timing.publish_duration = item.publish_duration;
+        timing.callback_to_publish = item.callback_to_publish;
+        timing.qp_update_time = item.qp_update;
+        timing_batch.records.push_back(std::move(timing));
         ++read;
       }
       buffer.read.store(read, std::memory_order_release);
       batch.dropped_records = buffer.dropped.load(std::memory_order_relaxed);
-      if (!batch.records.empty()) trace_pub_->publish(batch);
+      if (!batch.records.empty()) {
+        trace_pub_->publish(batch);
+        timing_pub_->publish(timing_batch);
+      }
     }
   }
   Config read_config() {
@@ -185,8 +201,8 @@ class CbfControlNode final : public rclcpp::Node {
       throw std::runtime_error("cbf_mode must be static or dynamic.");
     }
     config.control_hz = declare_parameter<double>("control_hz", 50.0);
-    config.solver_time_limit_s = declare_parameter<double>("solver_time_limit_s", 0.005);
-    config.publish_deadline_s = declare_parameter<double>("publish_deadline_s", 0.010);
+    config.solver_time_limit_s = declare_parameter<double>("solver_time_limit_s", 0.010);
+    config.publish_deadline_s = declare_parameter<double>("publish_deadline_s", 0.015);
     config.policy_timeout_s = declare_parameter<double>("policy_timeout_s", 0.25);
     config.velocity_timeout_s = declare_parameter<double>("state_timeout_s", 0.10);
     config.max_interpolation_gap_s = declare_parameter<double>("max_interpolation_gap_s", 0.10);
@@ -558,7 +574,8 @@ class CbfControlNode final : public rclcpp::Node {
       command_x, command_y, command_wz, config_.planar_deadzone_mps, config_.yaw_deadzone_radps);
     const auto publish_start = Clock::now();
     publish_command(command_x, command_y, command_wz);
-    const double release_to_publish_s = std::chrono::duration<double>(Clock::now() - publish_start).count();
+    const auto publish_end = Clock::now();
+    const double release_to_publish_s = std::chrono::duration<double>(publish_end - publish_start).count();
     last_command_x_ = command_x;
     last_command_y_ = command_y;
     last_command_wz_ = command_wz;
@@ -589,6 +606,9 @@ class CbfControlNode final : public rclcpp::Node {
         item.ux = result.u_x; item.uy = result.u_y; item.margin = margin;
         item.scan_age = scan_age; item.state_age = velocity_age; item.policy_age = policy_age;
         item.solve_time = result.solve_time_s; item.control_time = elapsed_s; item.max_slack = result.max_slack;
+        item.timer_lateness = timer_lateness_s; item.publish_duration = release_to_publish_s;
+        item.callback_to_publish = std::chrono::duration<double>(publish_end - start).count();
+        item.qp_update = result.update_time_s;
         item.candidate_count = candidate_count; item.selected_count = selected_count;
         std::copy_n(candidates.begin(), candidate_count, item.candidates.begin());
         std::copy_n(selected.begin(), selected_count, item.selected.begin()); item.slack = result.slack;
@@ -855,6 +875,7 @@ class CbfControlNode final : public rclcpp::Node {
   std::thread trace_thread_;
   uint64_t trace_sequence_{};
   rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfSolveTraceBatch>::SharedPtr trace_pub_;
+  rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfTimingTraceBatch>::SharedPtr timing_pub_;
   std::string active_session_;
   bool rear_quota_{};
   Config config_;

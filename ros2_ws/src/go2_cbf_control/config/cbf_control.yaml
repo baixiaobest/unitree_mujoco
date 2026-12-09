@@ -12,8 +12,8 @@ cbf_control:
     # A scan combines two 65-ms rolling clouds; scan_timeout_s measures from
     # the oldest point in the completed scan.
     control_hz: 50.0
-    solver_time_limit_s: 0.005
-    publish_deadline_s: 0.010
+    solver_time_limit_s: 0.010
+    publish_deadline_s: 0.015
     policy_timeout_s: 0.25
     state_timeout_s: 0.20
     max_interpolation_gap_s: 0.10
