@@ -289,7 +289,7 @@ Launch localization with `cbf_trace:=true` to enable per-cycle tracing (disabled
 Record a bag while testing:
 
 ```bash
-ros2 bag record -o cbf_debug /cbf/solve_trace /cbf/snapshot /Odometry /tf /tf_static
+ros2 bag record -o cbf_debug /cbf/solve_trace /cbf/snapshot /joint_states /Odometry /tf /tf_static
 ```
 
 Open the bag with ROS and the workspace sourced:
@@ -301,3 +301,7 @@ python3 src/go2_dds_ros2_bridge/scripts/analyze_fast_lio_bag.py cbf_debug
 Select **CBF replay**. Traces are batched at 10 Hz; sequence gaps and the drop
 count identify missing cycles. Distance is from the robot center to a selected
 return, not measured body clearance. Leave tracing disabled for deployment.
+
+The posture view needs recorded `/joint_states` and the local Three.js files. Run
+`npm ci` in `src/go2_dds_ros2_bridge/scripts/analyzer_web` once on the analysis machine. Joint states
+older than 0.2 s are hidden; CBF yaw is shown, but roll and pitch are unavailable.

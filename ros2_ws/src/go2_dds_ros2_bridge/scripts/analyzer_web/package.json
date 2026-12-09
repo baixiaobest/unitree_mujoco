@@ -1,0 +1,8 @@
+{
+  "name": "go2-bag-analyzer-web",
+  "private": true,
+  "version": "0.1.0",
+  "dependencies": {
+    "three": "0.187.0"
+  }
+}

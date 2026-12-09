@@ -158,6 +158,50 @@ def read_cbf_trace(bag):
     return sorted(records, key=lambda item: stamp_seconds(item[0].stamp))
 
 
+def read_joint_states(bag):
+    """Read joint states in acquisition-time order; the topic is optional."""
+    import rosbag2_py
+    import yaml
+    from rclpy.serialization import deserialize_message
+    from rosidl_runtime_py.utilities import get_message
+    metadata = yaml.safe_load((Path(bag) / "metadata.yaml").read_text())["rosbag2_bagfile_information"]
+    reader = rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=str(bag), storage_id=metadata["storage_identifier"]),
+                rosbag2_py.ConverterOptions(input_serialization_format="cdr", output_serialization_format="cdr"))
+    types = {item.name: item.type for item in reader.get_all_topics_and_types()}
+    if "/joint_states" not in types:
+        return []
+    if types["/joint_states"] != "sensor_msgs/msg/JointState":
+        raise ValueError("Unexpected /joint_states type: " + types["/joint_states"])
+    cls = get_message(types["/joint_states"])
+    states = []
+    while reader.has_next():
+        topic, data, _ = reader.read_next()
+        if topic == "/joint_states":
+            state = deserialize_message(data, cls)
+            stamp = stamp_seconds(state.header.stamp)
+            if stamp > 0:
+                states.append((stamp, dict(zip(state.name, state.position))))
+    return sorted(states, key=lambda state: state[0])
+
+
+def joint_state_at(states, stamp, max_age=0.2):
+    """Use the newest sample at or before the control cycle, never a future pose."""
+    lo, hi = 0, len(states)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if states[mid][0] <= stamp:
+            lo = mid + 1
+        else:
+            hi = mid
+    index = lo - 1
+    if index < 0:
+        return {"positions": {}, "age": None, "fresh": False}
+    sample_time, positions = states[index]
+    age = stamp - sample_time
+    return {"positions": positions if age <= max_age else {}, "age": age, "fresh": age <= max_age}
+
+
 def cbf_frame(record, dropped):
     def finite(value):
         return float(value) if math.isfinite(value) else None
@@ -899,8 +943,9 @@ These signals describe estimator consistency; absolute accuracy requires ground 
 <main id="cbf-panel" hidden><h2>CBF solve replay</h2>
 <div class="row"><button id="cbf-prev">←</button><input type="range" id="cbf-slider" min="0" value="0"><button id="cbf-next">→</button><span id="cbf-summary"></span></div>
 <p>Obstacle distance is measured from the robot center, not physical body clearance. Policy and command arrows are rotated from body frame into cbf_world.</p>
-<div id="cbf-spatial" style="height:550px"></div><div id="cbf-constraints" style="height:450px"></div><div id="cbf-timeline" style="height:350px"></div></main>
-<script src="/app.js"></script></body></html>"""
+<div id="cbf-spatial" style="height:550px"></div><h3>Recorded robot posture</h3><p id="cbf-robot-status">Loading model… If it does not appear, run npm ci in src/go2_dds_ros2_bridge/scripts/analyzer_web.</p><div id="cbf-robot-view" style="height:360px"></div><div id="cbf-constraints" style="height:450px"></div><div id="cbf-timeline" style="height:350px"></div></main>
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module" src="/cbf_robot.js"></script><script src="/app.js"></script></body></html>"""
 
 
 VIEWER_JS = r"""const $=id=>document.getElementById(id);
@@ -1207,6 +1252,7 @@ let cbfInfo=null;
 async function cbfDraw(index){
   index=Math.max(0,Math.min(cbfInfo.count-1,index)); $('cbf-slider').value=index;
   const f=await request('/api/cbf/'+index); const [x,y,yaw]=f.robot;
+  window.dispatchEvent(new CustomEvent('cbf-pose', {detail:f}));
   $('cbf-summary').textContent=`Cycle ${index+1}/${cbfInfo.count} · seq ${f.sequence} · scan ${f.scan_sequence} · ${f.status} · ${f.fallback} · dropped ${f.dropped} · sequence gaps ${cbfInfo.gaps.length}`;
   const c=Math.cos(yaw),s=Math.sin(yaw), arrow=(v,name,color,body)=>({x:[x,x+(body?c*v[0]-s*v[1]:v[0])],y:[y,y+(body?s*v[0]+c*v[1]:v[1])],mode:'lines+markers',name,line:{color,width:3}});
   const spatial=[{x:cbfInfo.path_x,y:cbfInfo.path_y,mode:'lines',name:'Recorded path',line:{color:'#6495ed'}},{x:f.candidates.map(p=>p[0]),y:f.candidates.map(p=>p[1]),mode:'markers',name:'Candidates',marker:{size:5,color:'#aaa'}},
@@ -1330,11 +1376,12 @@ def load_viewer(args, bag, compare_bag=None, map_pcd=None, previous=None):
     compare_bag = Path(compare_bag).expanduser().resolve() if compare_bag else None
     map_pcd = Path(map_pcd).expanduser().resolve() if map_pcd else None
     cbf = read_cbf_trace(bag)
+    joint_states = read_joint_states(bag) if cbf else []
     if cbf:
         import yaml
         topics = yaml.safe_load((bag / "metadata.yaml").read_text())["rosbag2_bagfile_information"]["topics_with_message_count"]
         if not any(item["topic_metadata"]["name"] == args.diagnostics_topic for item in topics):
-            return {"bag": str(bag), "compare_bag": "", "map_pcd": "", "cbf": cbf, "cbf_only": True}
+            return {"bag": str(bag), "compare_bag": "", "map_pcd": "", "cbf": cbf, "cbf_only": True, "joint_states": joint_states}
     if previous and previous["bag"] == str(bag) and previous["map_pcd"] == (str(map_pcd) if map_pcd else ""):
         data = previous["data"]
     else:
@@ -1385,7 +1432,7 @@ def load_viewer(args, bag, compare_bag=None, map_pcd=None, previous=None):
     return {"bag": str(bag), "compare_bag": str(compare_bag) if compare_bag else "",
             "map_pcd": str(map_pcd) if map_pcd else "", "data": data,
             "overview": overview, "plots": plot_payloads, "comparison_paths": comparison_paths,
-            "match_replay_path": match_replay_path, "cbf": cbf, "cbf_only": False}
+            "match_replay_path": match_replay_path, "cbf": cbf, "cbf_only": False, "joint_states": joint_states}
 
 
 def browse_paths(raw_path, kind):
@@ -1443,6 +1490,22 @@ def serve_viewer(args):
                     self.respond(VIEWER_HTML.encode(), "text/html; charset=utf-8")
                 elif path == "/app.js":
                     self.respond(VIEWER_JS.encode(), "text/javascript; charset=utf-8")
+                elif path == "/cbf_robot.js":
+                    self.respond((Path(__file__).with_name("cbf_robot_view.js")).read_bytes(), "text/javascript; charset=utf-8")
+                elif path.startswith("/three/"):
+                    web = Path(__file__).resolve().parent / "analyzer_web" / "node_modules" / "three"
+                    asset = (web / path.removeprefix("/three/")).resolve()
+                    if web.resolve() not in asset.parents or not asset.is_file() or asset.suffix != ".js":
+                        self.json_response({"error": "Three.js is unavailable; run npm ci in src/go2_dds_ros2_bridge/scripts/analyzer_web"}, 404)
+                    else:
+                        self.respond(asset.read_bytes(), "text/javascript; charset=utf-8")
+                elif path.startswith("/robot-model/"):
+                    model = Path(__file__).resolve().parents[2] / "go2_description"
+                    asset = (model / path.removeprefix("/robot-model/")).resolve()
+                    if model.resolve() not in asset.parents or not asset.is_file() or asset.suffix not in (".urdf", ".dae"):
+                        self.json_response({"error": "Robot model asset not found"}, 404)
+                    else:
+                        self.respond(asset.read_bytes(), "application/xml")
                 elif path == "/plotly.js":
                     self.respond(plotly_js, "text/javascript; charset=utf-8")
                 elif path == "/api/config":
@@ -1467,7 +1530,9 @@ def serve_viewer(args):
                     index = int(path.rsplit("/", 1)[1])
                     if not 0 <= index < len(current.get("cbf", [])):
                         raise ValueError("CBF cycle out of range")
-                    self.json_response(cbf_frame(*current["cbf"][index]))
+                    frame = cbf_frame(*current["cbf"][index])
+                    frame["joints"] = joint_state_at(current.get("joint_states", []), frame["time"])
+                    self.json_response(frame)
                 elif path == "/api/overview":
                     self.respond(current["overview"])
                 elif path == "/api/comparison-paths" and current["comparison_paths"] is not None:

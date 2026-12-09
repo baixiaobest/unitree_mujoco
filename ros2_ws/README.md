@@ -83,9 +83,10 @@ ros2 launch go2_locomotion_controller controller.launch.py \
 ros2 launch go2_status_web monitor.launch.py cpu_affinity:=0-3
 ```
 
-Open `https://192.168.123.18:8443/` on a trusted client. For FAST-LIO, use
-`cpu_affinity:=0-3` so the shared IMU configuration
-matches the controller launch. Affinity does not reserve CPUs.
+Open `https://192.168.123.18:8443/` on a trusted client. For FAST-LIO, for example,
+use `cpu_affinity:=0-3`. The shared IMU bridge uses the affinity of whichever
+launch owns it; the two launches may specify different affinities. Affinity does
+not reserve CPUs.
 
 ## Laptop build and simulation
 

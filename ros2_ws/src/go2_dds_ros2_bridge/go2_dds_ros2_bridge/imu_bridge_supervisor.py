@@ -14,12 +14,12 @@ import tempfile
 import time
 
 
-def fingerprint(arguments, affinity, backend="python"):
+def fingerprint(arguments, backend="python"):
     args = list(arguments)
     if '--config-file' in args:
         i = args.index('--config-file') + 1
         args[i] = hashlib.sha256(Path(args[i]).read_bytes()).hexdigest()
-    return json.dumps([args, affinity, backend], sort_keys=True)
+    return json.dumps([args, backend], sort_keys=True)
 
 
 def supervise(command, identity, directory):
@@ -48,7 +48,7 @@ def supervise(command, identity, directory):
                 except BlockingIOError:
                     owner.seek(0)
                     if owner.read() != identity:
-                        raise RuntimeError('Shared IMU configuration conflict: use matching DDS, topics, calibration, affinity and backend')
+                        raise RuntimeError('Shared IMU configuration conflict: use matching DDS, topics, calibration and backend')
             finally:
                 fcntl.flock(guard, fcntl.LOCK_UN)
             if active:
@@ -111,7 +111,7 @@ def main():
     directory = Path(tempfile.gettempdir()) / ('go2-imu-%s-%s' % (os.getuid(), domain))
     if options.backend == 'python':
         print('WARNING: Python IMU backend is deprecated; use backend:=cpp. It retains legacy DDS learned-motion input.', flush=True)
-    supervise(command, fingerprint(arguments, prefix, options.backend), directory)
+    supervise(command, fingerprint(arguments, options.backend), directory)
 
 
 if __name__ == '__main__':

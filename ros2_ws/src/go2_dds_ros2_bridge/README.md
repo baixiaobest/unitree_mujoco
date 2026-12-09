@@ -172,9 +172,11 @@ raw `/imu/data_raw`, calibrated `/imu/data_fastlio` (uncalibrated in simulation)
 `body`-frame monitor IMU at 20 Hz, joint states, odometry and estimated velocity.
 The former `/imu/data_fastlio_raw` output is replaced by `/imu/data_raw`.
 
-FAST-LIO's `cpu_affinity:=0-3` applies to every launched node. When also running
-locomotion, set its `imu_cpu_affinity:=0-3` to match; its controller can use a
-separate CPU set. Empty affinity is unrestricted. Use CPUs available on your machine.
+FAST-LIO's `cpu_affinity:=0-3` applies to every node it launches, including its
+IMU bridge. Locomotion sets its bridge affinity separately with `imu_cpu_affinity`.
+These may differ: the active bridge uses its owner's affinity, and a replacement
+uses the new owner's setting. Empty affinity inherits the launch process's CPU set.
+Use CPUs available on your machine.
 
 Either launch can start first. Conflicting bridge settings report an error.
 Stopping the owner causes the other launch to start a replacement; stopping both

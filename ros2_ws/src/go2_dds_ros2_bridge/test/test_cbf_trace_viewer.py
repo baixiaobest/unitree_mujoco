@@ -34,3 +34,20 @@ def test_missing_candidate_is_not_evaluated():
     assert frame['solution'] is None
     assert frame['selected'][0]['residual'] is None
     assert frame['selected'][0]['relaxed'] is None
+
+
+def test_joint_replay_selects_latest_past_sample_and_rejects_stale():
+    samples = [(1.0, {'FR_hip_joint': 0.1}), (1.1, {'FR_hip_joint': 0.2})]
+    assert viewer.joint_state_at(samples, 0.9)['positions'] == {}
+    sample = viewer.joint_state_at(samples, 1.05)
+    assert sample['positions'] == {'FR_hip_joint': 0.1}
+    assert sample['fresh']
+    assert viewer.joint_state_at(samples, 1.1)['positions'] == {'FR_hip_joint': 0.2}
+    stale = viewer.joint_state_at(samples, 1.31)
+    assert not stale['fresh']
+    assert stale['positions'] == {}
+    assert abs(stale['age'] - 0.21) < 1e-9
+
+
+def test_joint_replay_without_samples():
+    assert viewer.joint_state_at([], 100) == {'positions': {}, 'age': None, 'fresh': False}
