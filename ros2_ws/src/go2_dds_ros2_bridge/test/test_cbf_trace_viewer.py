@@ -51,3 +51,22 @@ def test_joint_replay_selects_latest_past_sample_and_rejects_stale():
 
 def test_joint_replay_without_samples():
     assert viewer.joint_state_at([], 100) == {'positions': {}, 'age': None, 'fresh': False}
+
+
+def test_constraint_boundary_clips_vertical_and_nearly_vertical_lines():
+    import subprocess
+    import pytest
+    import shutil
+    if not shutil.which('node'):
+        pytest.skip('node is unavailable')
+    source = viewer.VIEWER_JS
+    function = source[source.index('function cbfBoundary('):source.index('\nasync function cbfDraw(')]
+    checks = """
+const assert = require('assert');
+const vertical = cbfBoundary({a:[1,0],b:0},-2,2,-2,2);
+assert(vertical.length === 2 && vertical.every(p => p[0] === 0 && Math.abs(p[1]) === 2));
+const near = cbfBoundary({a:[1,1e-10],b:0},-2,2,-2,2);
+assert(near.every(p => p.every(v => Math.abs(v) <= 2.000000001)));
+assert.strictEqual(cbfBoundary({a:[1,0],b:10},-2,2,-2,2), null);
+"""
+    subprocess.run(['node', '-e', function + checks], check=True)

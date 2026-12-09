@@ -64,9 +64,41 @@ async function initialize() {
   scene.add(new THREE.AmbientLight(0xffffff, 1.7));
   const light = new THREE.DirectionalLight(0xffffff, 2.2);
   light.position.set(2, 4, 3); scene.add(light);
-  scene.add(new THREE.GridHelper(2, 20, '#566b80', '#2d3b4d'));
+  // Keep the robot centered while translating the repeated grid in world coordinates.
+  const gridSpacing = 0.1;
+  const grid = new THREE.GridHelper(10, 100, '#2d3b4d', '#2d3b4d');
+  scene.add(grid);
   const pivot = new THREE.Group(), rosFrame = new THREE.Group();
   rosFrame.rotation.x = -Math.PI / 2; rosFrame.add(root); pivot.add(rosFrame); scene.add(pivot);
+  // CBF records contain 2D points, so box dimensions are display markers only.
+  const obstacles = new THREE.Group();
+  obstacles.rotation.x = -Math.PI / 2;
+  scene.add(obstacles);
+  const boxGeometry = new THREE.BoxGeometry(0.06, 0.06, 0.18);
+  const candidateMaterial = new THREE.MeshStandardMaterial({color: 0x94a3b8});
+  const selectedMaterial = new THREE.MeshStandardMaterial({color: 0xff9f43});
+  let candidateBoxes = null, selectedBoxes = null;
+  const transform = new THREE.Object3D();
+  function updateBoxes(mesh, points, material, robot) {
+    if (!mesh || mesh.userData.capacity < points.length) {
+      if (mesh) { obstacles.remove(mesh); mesh.dispose(); }
+      mesh = new THREE.InstancedMesh(boxGeometry, material, Math.max(points.length, 1));
+      mesh.userData.capacity = Math.max(points.length, 1);
+      obstacles.add(mesh);
+    }
+    mesh.count = 0;
+    for (const point of points) {
+      const x = Array.isArray(point) ? point[0] : point.x;
+      const y = Array.isArray(point) ? point[1] : point.y;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      transform.position.set(x - robot[0], y - robot[1], 0.09);
+      transform.updateMatrix();
+      mesh.setMatrixAt(mesh.count++, transform.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    return mesh;
+  }
   const renderer = new THREE.WebGLRenderer({antialias:true});
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   container.appendChild(renderer.domElement);
@@ -83,6 +115,16 @@ async function initialize() {
   new ResizeObserver(resize).observe(container);
   const bounds = new THREE.Box3();
   updatePose = frame => {
+    if (frame.robot && Number.isFinite(frame.robot[0]) && Number.isFinite(frame.robot[1])) {
+      grid.position.x = -((frame.robot[0] % gridSpacing) + gridSpacing) % gridSpacing;
+      // ROS +y maps to Three.js -z under the frame rotation below.
+      grid.position.z = ((frame.robot[1] % gridSpacing) + gridSpacing) % gridSpacing;
+      candidateBoxes = updateBoxes(candidateBoxes, frame.candidates || [], candidateMaterial, frame.robot);
+      selectedBoxes = updateBoxes(selectedBoxes, frame.selected || [], selectedMaterial, frame.robot);
+    } else {
+      if (candidateBoxes) candidateBoxes.count = 0;
+      if (selectedBoxes) selectedBoxes.count = 0;
+    }
     const sample = frame.joints;
     // Never display the previous sample as if it were the selected cycle's pose.
     root.visible = Boolean(sample?.fresh);

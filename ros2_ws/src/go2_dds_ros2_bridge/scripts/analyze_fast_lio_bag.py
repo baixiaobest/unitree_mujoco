@@ -881,6 +881,10 @@ section{border:1px solid #dae1e8;border-radius:.6rem;margin:1rem 0;padding:.5rem
 section h2{font-size:1.1rem;margin:.25rem .5rem .6rem}
 section label{margin:0 .5rem}section input[type=number]{width:5em}
 #scan-slider{width:min(50vw,500px)}#match-plot{height:700px}
+.cbf-plot,.cbf-robot-view{width:min(100%,90vh);aspect-ratio:1/1;margin-inline:auto}
+.cbf-timeline{width:100%;height:350px;margin-inline:auto}
+.cbf-cycle-controls{position:sticky;top:0;z-index:10;background:white;border:1px solid #dae1e8;border-radius:.6rem;padding:.25rem .8rem;box-shadow:0 2px 8px #18233318}
+.cbf-cycle-controls .row{margin:.4rem 0}.cbf-cycle-controls p{margin:.4rem 0;font-size:.9rem;overflow-wrap:anywhere}
 #bag-form input[type=text]{width:min(52vw,580px)}
 #path-dialog{border:1px solid #dae1e8;border-radius:.6rem;width:min(720px,90vw);max-height:80vh}
 #browser-entries{max-height:50vh;overflow:auto;display:grid;gap:.25rem}
@@ -941,9 +945,9 @@ These signals describe estimator consistency; absolute accuracy requires ground 
 <span id="match-status">Click a matched return or enter its number.</span></div>
 <div id="match-plot"></div></main>
 <main id="cbf-panel" hidden><h2>CBF solve replay</h2>
-<div class="row"><button id="cbf-prev">←</button><input type="range" id="cbf-slider" min="0" value="0"><button id="cbf-next">→</button><span id="cbf-summary"></span></div>
+<div class="cbf-cycle-controls"><div class="row" style="display:flex;flex-wrap:nowrap"><button id="cbf-prev">←</button><input type="range" id="cbf-slider" min="0" value="0" aria-label="CBF cycle" style="flex:1;min-width:0"><button id="cbf-next">→</button></div><p id="cbf-summary"></p></div>
 <p>Obstacle distance is measured from the robot center, not physical body clearance. Policy and command arrows are rotated from body frame into cbf_world.</p>
-<div id="cbf-spatial" style="height:550px"></div><h3>Recorded robot posture</h3><p id="cbf-robot-status">Loading model… If it does not appear, run npm ci in src/go2_dds_ros2_bridge/scripts/analyzer_web.</p><div id="cbf-robot-view" style="height:360px"></div><div id="cbf-constraints" style="height:450px"></div><div id="cbf-timeline" style="height:350px"></div></main>
+<h3>Obstacle positions and velocity commands</h3><div id="cbf-spatial" class="cbf-plot"></div><h3>Recorded robot posture and obstacles</h3><p>Boxes mark 2D obstacle points; their height and width are illustrative. Orange boxes are selected constraints; gray boxes are candidates.</p><p id="cbf-robot-status">Loading model… If it does not appear, run npm ci in src/go2_dds_ros2_bridge/scripts/analyzer_web.</p><div id="cbf-robot-view" class="cbf-robot-view"></div><h3>QP solution and barrier constraints</h3><div id="cbf-constraints" class="cbf-plot"></div><h3>CBF measurements over time</h3><div id="cbf-timeline" class="cbf-timeline"></div></main>
 <script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
 <script type="module" src="/cbf_robot.js"></script><script src="/app.js"></script></body></html>"""
 
@@ -1248,24 +1252,38 @@ $('tab-match').addEventListener('click',async()=>{
   if(!matchesInitialized){matchesInitialized=true;try{await initMatches()}catch(error){$('scan-summary').textContent='Error: '+error.message}}
   else if(plotReady)Plotly.Plots.resize(mapPlot);
 });
-let cbfInfo=null;
+let cbfInfo=null, cbfRequest=0;
+// Clip the infinite constraint boundary to the displayed acceleration window.
+// Plotly's autoscale must not see enormous off-screen line endpoints.
+function cbfBoundary(row, xmin, xmax, ymin, ymax) {
+  const [a, b]=row.a, c=row.b, points=[];
+  if (![a,b,c].every(Number.isFinite)) return null;
+  const add=(x,y)=>{if(x>=xmin-1e-9&&x<=xmax+1e-9&&y>=ymin-1e-9&&y<=ymax+1e-9&& !points.some(p=>Math.hypot(p[0]-x,p[1]-y)<1e-8))points.push([x,y]);};
+  if(Math.abs(b)>1e-12){add(xmin,(-c-a*xmin)/b);add(xmax,(-c-a*xmax)/b);}
+  if(Math.abs(a)>1e-12){add((-c-b*ymin)/a,ymin);add((-c-b*ymax)/a,ymax);}
+  return points.length>=2 ? points.slice(0,2) : null;
+}
 async function cbfDraw(index){
   index=Math.max(0,Math.min(cbfInfo.count-1,index)); $('cbf-slider').value=index;
-  const f=await request('/api/cbf/'+index); const [x,y,yaw]=f.robot;
+  const requestId=++cbfRequest; const f=await request('/api/cbf/'+index); if(requestId!==cbfRequest)return; const [x,y,yaw]=f.robot;
   window.dispatchEvent(new CustomEvent('cbf-pose', {detail:f}));
   $('cbf-summary').textContent=`Cycle ${index+1}/${cbfInfo.count} · seq ${f.sequence} · scan ${f.scan_sequence} · ${f.status} · ${f.fallback} · dropped ${f.dropped} · sequence gaps ${cbfInfo.gaps.length}`;
   const c=Math.cos(yaw),s=Math.sin(yaw), arrow=(v,name,color,body)=>({x:[x,x+(body?c*v[0]-s*v[1]:v[0])],y:[y,y+(body?s*v[0]+c*v[1]:v[1])],mode:'lines+markers',name,line:{color,width:3}});
   const spatial=[{x:cbfInfo.path_x,y:cbfInfo.path_y,mode:'lines',name:'Recorded path',line:{color:'#6495ed'}},{x:f.candidates.map(p=>p[0]),y:f.candidates.map(p=>p[1]),mode:'markers',name:'Candidates',marker:{size:5,color:'#aaa'}},
     {x:f.selected.map(p=>p.x),y:f.selected.map(p=>p.y),mode:'markers',name:'Selected',marker:{size:10,color:f.selected.map(p=>p.residual===null?0:p.residual),colorscale:'RdYlGn',showscale:true},text:f.selected.map(p=>`distance ${p.distance.toFixed(3)} m<br>residual ${p.residual}<br>with slack ${p.relaxed}<br>slack ${p.slack}`),hoverinfo:'text'},
     {x:[x],y:[y],mode:'markers',name:'Robot center',marker:{size:12,color:'blue'}}, arrow(f.measured,'Measured velocity','blue',false),arrow(f.policy,'Policy velocity','orange',true),arrow(f.command,'Published command','green',true)];
-  Plotly.react('cbf-spatial',spatial,{title:'Observed obstacles and velocities (cbf_world)',xaxis:{title:'x (m)',scaleanchor:'y'},yaxis:{title:'y (m)'},shapes:[{type:'circle',x0:x-f.margin,x1:x+f.margin,y0:y-f.margin,y1:y+f.margin,line:{color:'red',dash:'dash'}}]});
-  const grid=Array.from({length:61},(_,i)=>-2+4*i/60);
-  const feasible=grid.map(ay=>grid.map(ax=>f.selected.every(p=>p.a[0]*ax+p.a[1]*ay+p.b>=0)?1:0));
-  const curves=[{x:grid,y:grid,z:feasible,type:'heatmap',colorscale:[[0,'#ffe5e5'],[1,'#d9f5df']],showscale:false,hoverinfo:'skip',name:'Unrelaxed feasible region'}, ...f.selected.map((p,i)=>({x:[-2,2],y:[-2,2].map(v=>Math.abs(p.a[1])>1e-9?(-p.b-p.a[0]*v)/p.a[1]:null),mode:'lines',name:'row '+i,showlegend:false,line:{color:p.residual!==null&&p.residual<0?'red':'#aaa'},text:`a=${p.a}, b=${p.b}`,hoverinfo:'text'}))];
-  curves.push({x:[f.nominal[0]],y:[f.nominal[1]],mode:'markers',name:'Nominal acceleration',marker:{color:'orange',size:10}});
-  if(f.solution)curves.push({x:[f.solution[0]],y:[f.solution[1]],mode:'markers',name:'QP solution',marker:{color:'green',size:10}});
-  Plotly.react('cbf-constraints',curves,{title:'Unrelaxed barrier region (world acceleration); acceleration bounds excluded',xaxis:{title:'ax (m/s²)',range:[-2,2]},yaxis:{title:'ay (m/s²)',range:[-2,2]}});
-  Plotly.react('cbf-timeline',[{x:cbfInfo.times,y:cbfInfo.clearance,name:'Closest selected point (m)'},{x:cbfInfo.times,y:cbfInfo.residual,name:'Minimum residual'},{x:cbfInfo.times,y:cbfInfo.scan_age,name:'Scan age (s)'},{x:cbfInfo.times,y:cbfInfo.state_age,name:'State age (s)'},{x:cbfInfo.times,y:cbfInfo.policy_age,name:'Policy age (s)'}],{title:'Recorded CBF cycles',shapes:[{type:'line',x0:f.time,x1:f.time,y0:0,y1:1,yref:'paper',line:{color:'red'}}]});
+  Plotly.react('cbf-spatial',spatial,{title:'Observed obstacles and velocities (cbf_world)',legend:{orientation:'h',x:0,y:-0.23},margin:{t:70,r:100,b:120},xaxis:{title:'x (m)',scaleanchor:'y'},yaxis:{title:'y (m)'},shapes:[{type:'circle',x0:x-f.margin,x1:x+f.margin,y0:y-f.margin,y1:y+f.margin,line:{color:'red',dash:'dash'}}]},{responsive:true});
+  const validSolution=f.solution&&f.solution.every(Number.isFinite)&&f.selected.every(p=>p.a[0]*f.solution[0]+p.a[1]*f.solution[1]+p.b>=-1e-9);
+  const center=validSolution&&f.solution.some(v=>Math.abs(v)>2)?f.solution:[0,0];
+  const xmin=center[0]-2,xmax=center[0]+2,ymin=center[1]-2,ymax=center[1]+2;
+  const xgrid=Array.from({length:61},(_,i)=>xmin+4*i/60), ygrid=Array.from({length:61},(_,i)=>ymin+4*i/60);
+  const feasible=ygrid.map(ay=>xgrid.map(ax=>f.selected.every(p=>p.a[0]*ax+p.a[1]*ay+p.b>=0)?1:0));
+  const curves=[{x:xgrid,y:ygrid,z:feasible,type:'heatmap',colorscale:[[0,'#ffe5e5'],[1,'#d9f5df']],showscale:false,hoverinfo:'skip',name:'Unrelaxed feasible region'}, ...f.selected.flatMap((p,i)=>{const endpoints=cbfBoundary(p,xmin,xmax,ymin,ymax);return endpoints?[{x:endpoints.map(v=>v[0]),y:endpoints.map(v=>v[1]),mode:'lines',name:'row '+i,showlegend:false,line:{color:p.residual!==null&&p.residual<0?'red':'#aaa'},text:`a=${p.a}, b=${p.b}`,hoverinfo:'text'}]:[];})];
+  const outside=[];
+  const addPoint=(p,name,color)=>{if(!p||!p.every(Number.isFinite))return;if(p[0]>=xmin&&p[0]<=xmax&&p[1]>=ymin&&p[1]<=ymax)curves.push({x:[p[0]],y:[p[1]],mode:'markers',name,marker:{color,size:10}});else outside.push(`${name}: (${p.map(v=>v.toFixed(2)).join(', ')})`);};
+  addPoint(f.nominal,'Nominal acceleration','orange'); addPoint(f.solution,'QP solution','green');
+  Plotly.react('cbf-constraints',curves,{title:'Unrelaxed barrier region (world acceleration); acceleration bounds excluded',xaxis:{title:'ax (m/s²)',range:[xmin,xmax],scaleanchor:'y'},yaxis:{title:'ay (m/s²)',range:[ymin,ymax]},annotations:outside.length?[{text:'Outside displayed window: '+outside.join(' · '),xref:'paper',yref:'paper',x:0,y:1.04,showarrow:false,xanchor:'left'}]:[]},{responsive:true});
+  Plotly.react('cbf-timeline',[{x:cbfInfo.times,y:cbfInfo.clearance,name:'Closest selected point (m)'},{x:cbfInfo.times,y:cbfInfo.residual,name:'Minimum residual'},{x:cbfInfo.times,y:cbfInfo.scan_age,name:'Scan age (s)'},{x:cbfInfo.times,y:cbfInfo.state_age,name:'State age (s)'},{x:cbfInfo.times,y:cbfInfo.policy_age,name:'Policy age (s)'}],{title:'Recorded CBF cycles',shapes:[{type:'line',x0:f.time,x1:f.time,y0:0,y1:1,yref:'paper',line:{color:'red'}}]},{responsive:true});
 }
 $('tab-cbf').addEventListener('click',async()=>{ $('series-panel').hidden=true;$('match-panel').hidden=true;$('cbf-panel').hidden=false;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.id==='tab-cbf'));try{if(!cbfInfo){cbfInfo=await request('/api/cbf');$('cbf-slider').max=cbfInfo.count-1}await cbfDraw(Number($('cbf-slider').value))}catch(e){$('cbf-summary').textContent='Error: '+e.message}});
 $('cbf-slider').addEventListener('input',e=>cbfDraw(Number(e.target.value)));
