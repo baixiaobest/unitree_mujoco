@@ -25,7 +25,7 @@ constexpr std::array<Joints, 3> stand{
 constexpr std::array<Joints, 3> lay{
     {{0, .9f, -1.8f, 0, .9f, -1.8f, 0, .9f, -1.8f, 0, .9f, -1.8f},
      {0, 1.2f, -2, 0, 1.2f, -2, -.3f, 1.2f, -2.4f, .3f, 1.2f, -2.4f},
-     {0, 1.45f, -2.55f, 0, 1.45f, -2.55f, -.305f, 1.283f, -2.8f, .291f, 1.333f, -2.8f}}};
+     {0, 1.45f, -2.55f, 0, 1.45f, -2.55f, -.305f, 1.283f, -2.70f, .291f, 1.333f, -2.70f}}};
 struct State {
   Joints q{}, dq{};
   std::array<float, 4> quat{1, 0, 0, 0};
