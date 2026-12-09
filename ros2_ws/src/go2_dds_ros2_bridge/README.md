@@ -107,6 +107,34 @@ acceptance and late-drop counts. Use `--inspect` to check input topics before
 replay. Bags without the corrected cloud and processed body IMU cannot be
 rerun; the November 25 debug bag is one such example.
 
+### Debug CBF on Jetson
+
+In sourced Jetson terminals, start localization with tracing enabled and record
+the solves. Launch locomotion separately as usual.
+
+```bash
+ros2 launch go2_dds_ros2_bridge fast_lio_localization.launch.py cbf_trace:=true
+```
+
+```bash
+ros2 bag record -o cbf_debug /cbf/solve_trace /cbf/timing_trace /cbf/snapshot /joint_states /Odometry /tf /tf_static
+```
+
+Stop recording with Ctrl+C. On the laptop, from the ROS workspace, copy and open
+the bag (use a new bag name for each recording):
+
+```bash
+scp -r unitree@192.168.123.18:~/unitree_mujoco/ros2_ws/cbf_debug .
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+npm ci --prefix src/go2_dds_ros2_bridge/scripts/analyzer_web  # once
+python3 src/go2_dds_ros2_bridge/scripts/analyze_fast_lio_bag.py cbf_debug
+```
+
+Select **CBF replay** to inspect each solve and its constraint residuals. Build
+and source the workspace on the laptop so the trace message type is available.
+Tracing is disabled by default; omit `cbf_trace:=true` for normal operation.
+
 Localization includes mapped obstacles behind the LiDAR origin in CBF by default when `cbf:=true`.
 Pass `cbf_map_obstacles:=false` to disable them. RViz's
 **CBF Map Floor** and **CBF Map Rear Obstacles** displays show the fitted local

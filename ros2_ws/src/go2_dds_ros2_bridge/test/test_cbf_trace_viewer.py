@@ -36,6 +36,31 @@ def test_missing_candidate_is_not_evaluated():
     assert frame['selected'][0]['relaxed'] is None
 
 
+def test_timing_summary_excludes_missing_solves_and_uses_milliseconds():
+    frames = [{'solve_time': 0.001, 'control_time': 0.002},
+              {'solve_time': 0.003, 'control_time': 0.004},
+              {'solve_time': 0.0, 'control_time': 0.001},
+              {'solve_time': None, 'control_time': None}]
+    timing = viewer.cbf_timing_summary(frames)
+    assert timing['solve_ms'] == [1.0, 3.0, None, None]
+    assert timing['solve_summary'] == {
+        'count': 2, 'mean': 2.0, 'p95': 2.9, 'p99': 2.98, 'max': 3.0}
+    assert timing['control_summary']['count'] == 3
+    assert timing['control_summary']['max'] == 4.0
+    assert viewer.cbf_timing_summary([])['solve_summary']['mean'] is None
+
+
+def test_optional_timing_matches_sequence_and_exact_stamp():
+    trace = record()
+    timing = SimpleNamespace(timer_lateness=0.001, publish_duration=0.002,
+                             callback_to_publish=0.004, qp_update_time=0.0001)
+    frame = viewer.attach_cbf_timing(viewer.cbf_frame(trace, 0), trace, {(7, 12, 100): timing})
+    assert frame['timer_lateness'] == 0.001
+    assert viewer.cbf_timing_summary([frame])['callback_to_publish_summary']['max'] == 4.0
+    missing = viewer.attach_cbf_timing(viewer.cbf_frame(trace, 0), trace, {(7, 12, 101): timing})
+    assert missing['timer_lateness'] is None
+
+
 def test_joint_replay_selects_latest_past_sample_and_rejects_stale():
     samples = [(1.0, {'FR_hip_joint': 0.1}), (1.1, {'FR_hip_joint': 0.2})]
     assert viewer.joint_state_at(samples, 0.9)['positions'] == {}
