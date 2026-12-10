@@ -51,7 +51,7 @@ cbf_control:
     footprint_tracking_tau_s: 0.30
     footprint_slack_penalty: 1000.0
     footprint_max_cbf_slack: 0.0
-    footprint_solver_time_limit_s: 0.010
+    footprint_solver_time_limit_s: 0.012
 
     # Nominal planar tracking and command/acceleration limits.
     kp_x: 3.0
