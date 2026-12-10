@@ -16,7 +16,6 @@ from geometry_msgs.msg import TransformStamped, TwistStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import PointCloud2, PointField
 from diagnostic_msgs.msg import DiagnosticArray
-from visualization_msgs.msg import Marker
 from std_srvs.srv import Trigger
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 from go2_dds_ros2_bridge_msgs.msg import (CbfScan3D, CbfControlSnapshot, CbfRayScan, CbfMemorySnapshot,
@@ -93,7 +92,7 @@ def test_cpp_memory_observation_survives_passing_and_reaches_qp_trace(tmp_path):
         snapshots, traces, markers = [], [], []
         harness.create_subscription(CbfMemorySnapshot, "/cbf/memory_snapshot", snapshots.append, qos_profile_sensor_data)
         harness.create_subscription(CbfMemoryTraceBatch, "/cbf/memory_trace", traces.append, qos_profile_sensor_data)
-        harness.create_subscription(Marker, "/cbf/debug_memory", markers.append, qos_profile_sensor_data)
+        harness.create_subscription(PointCloud2, "/cbf/debug_memory", markers.append, qos_profile_sensor_data)
         start = time.monotonic()
         sequence = 0
         last_scan = 0.
@@ -134,10 +133,10 @@ def test_cpp_memory_observation_survives_passing_and_reaches_qp_trace(tmp_path):
             assert world.process.poll() is None, world.log_text()
             assert controller.process.poll() is None, controller.log_text()
         assert any(msg.state.valid and msg.x for msg in snapshots), world.log_text()
-        occupied = [marker for marker in markers if marker.points]
+        occupied = [marker for marker in markers if marker.width > 0]
         assert occupied, world.log_text()
-        assert all(marker.header.frame_id == "cbf_world" and marker.type == Marker.CUBE_LIST for marker in occupied)
-        assert abs(occupied[0].scale.x - 0.1) < 1e-6
+        assert all(marker.header.frame_id == "cbf_world" and marker.point_step == 12 for marker in occupied)
+        assert [field.name for field in occupied[0].fields] == ["x", "y", "z"]
         assert len(markers) >= 10
         records = [record for batch in traces for record in batch.records]
         assert any(any(record.selected) for record in records), controller.log_text()

@@ -48,7 +48,7 @@ target_compile_features(cbf_world_state_cpp PRIVATE cxx_std_17)
 target_include_directories(cbf_world_state_cpp PRIVATE include)
 target_link_libraries(cbf_world_state_cpp Eigen3::Eigen)
 ament_target_dependencies(cbf_world_state_cpp
-  rclcpp geometry_msgs nav_msgs sensor_msgs visualization_msgs std_msgs std_srvs tf2_ros go2_dds_ros2_bridge_msgs)
+  rclcpp geometry_msgs nav_msgs sensor_msgs std_msgs std_srvs tf2_ros go2_dds_ros2_bridge_msgs)
 target_compile_options(cbf_world_state_cpp PRIVATE -Wall -Wextra -ffp-contract=off)
 
 install(TARGETS cbf_control cbf_world_state_cpp DESTINATION lib/${PROJECT_NAME})

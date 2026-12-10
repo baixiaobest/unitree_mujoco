@@ -27,7 +27,6 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/point_field.hpp>
 #include <std_srvs/srv/trigger.hpp>
-#include <visualization_msgs/msg/marker.hpp>
 
 #include <tf2/exceptions.h>
 #include <tf2/time.h>
@@ -182,10 +181,10 @@ class CbfWorldNode final : public rclcpp::Node {
     if (memory_enabled_) {
       memory_pub_ = create_publisher<go2_dds_ros2_bridge_msgs::msg::CbfMemorySnapshot>(
         "/cbf/memory_snapshot", rclcpp::QoS(1).best_effort());
-      memory_marker_pub_ = create_publisher<visualization_msgs::msg::Marker>(
+      memory_debug_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
         "/cbf/debug_memory", rclcpp::QoS(1).best_effort());
-      memory_marker_timer_ = create_wall_timer(std::chrono::milliseconds(100), [this]() {
-        publish_memory_marker();
+      memory_debug_timer_ = create_wall_timer(std::chrono::milliseconds(100), [this]() {
+        publish_memory_debug();
       });
     }
     reset_service_ = create_service<std_srvs::srv::Trigger>(
@@ -202,31 +201,36 @@ class CbfWorldNode final : public rclcpp::Node {
   }
 
  private:
-  void publish_memory_marker() {
-    if (memory_marker_pub_->get_subscription_count() == 0) return;
-    visualization_msgs::msg::Marker marker;
-    marker.header.frame_id = "cbf_world";
-    marker.header.stamp = now();
-    marker.ns = "obstacle_memory";
-    marker.type = visualization_msgs::msg::Marker::CUBE_LIST;
-    marker.action = visualization_msgs::msg::Marker::ADD;
-    marker.pose.orientation.w = 1.0;
-    marker.scale.x = marker.scale.y = memory_resolution_;
-    marker.scale.z = 0.05;
-    marker.color.r = 1.0F;
-    marker.color.g = 0.55F;
-    marker.color.a = 0.7F;
-    marker.lifetime = rclcpp::Duration::from_seconds(0.3);
+  void publish_memory_debug() {
+    if (memory_debug_pub_->get_subscription_count() == 0) return;
+    sensor_msgs::msg::PointCloud2 cloud;
+    cloud.header.frame_id = "cbf_world";
+    cloud.header.stamp = now();
+    cloud.height = 1;
     const auto & points = memory_->points();
-    marker.points.reserve(points.size());
-    for (const auto & cell : points) {
-      geometry_msgs::msg::Point point;
-      point.x = (static_cast<double>(cell.cell_x) + 0.5) * memory_resolution_;
-      point.y = (static_cast<double>(cell.cell_y) + 0.5) * memory_resolution_;
-      point.z = cell.z;
-      marker.points.push_back(point);
+    cloud.width = static_cast<uint32_t>(points.size());
+    cloud.is_bigendian = false;
+    cloud.is_dense = true;
+    cloud.point_step = 3 * sizeof(float);
+    cloud.row_step = cloud.width * cloud.point_step;
+    for (const auto & name : {"x", "y", "z"}) {
+      sensor_msgs::msg::PointField field;
+      field.name = name;
+      field.offset = static_cast<uint32_t>(cloud.fields.size() * sizeof(float));
+      field.datatype = sensor_msgs::msg::PointField::FLOAT32;
+      field.count = 1;
+      cloud.fields.push_back(field);
     }
-    memory_marker_pub_->publish(marker);
+    cloud.data.resize(cloud.row_step);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      const auto & cell = points[i];
+      const float xyz[] = {
+        static_cast<float>((static_cast<double>(cell.cell_x) + 0.5) * memory_resolution_),
+        static_cast<float>((static_cast<double>(cell.cell_y) + 0.5) * memory_resolution_),
+        static_cast<float>(cell.z)};
+      std::memcpy(cloud.data.data() + i * cloud.point_step, xyz, sizeof(xyz));
+    }
+    memory_debug_pub_->publish(cloud);
   }
 
   struct Reference {
@@ -777,10 +781,10 @@ class CbfWorldNode final : public rclcpp::Node {
   rclcpp::Publisher<CbfWorldScan>::SharedPtr world_pub_;
   rclcpp::Publisher<CbfControlSnapshot>::SharedPtr snapshot_pub_;
   rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfMemorySnapshot>::SharedPtr memory_pub_;
-  rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr memory_marker_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr memory_debug_pub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_service_;
   rclcpp::TimerBase::SharedPtr timer_;
-  rclcpp::TimerBase::SharedPtr memory_marker_timer_;
+  rclcpp::TimerBase::SharedPtr memory_debug_timer_;
 };
 
 }  // namespace go2_cbf_control

@@ -7,8 +7,9 @@ these under `cbf_world_state` in `config/cbf_control.yaml`. Up to 16 remembered 
 points are added to the existing 64 QP points. Actual deskewed LiDAR returns
 provide free-space evidence; three scans must agree before clearing. Record
 `/cbf/memory_trace` with `cbf_trace:=true` to inspect memory in CBF replay.
-For live RViz visualization, add a **Marker** display for `/cbf/debug_memory`
-with best-effort QoS. Orange squares show stored cells in `cbf_world` at 10 Hz;
+For live RViz visualization, add a **PointCloud2** display for `/cbf/debug_memory`
+with best-effort QoS. Set the style to squares and size to 0.1 m to show stored
+cells in `cbf_world` at 10 Hz;
 the topic is available when obstacle memory is enabled.
 Remembered constraints inflate the configured clearance by one cell diagonal
 to account for the unobserved extent of an occupied cell.
