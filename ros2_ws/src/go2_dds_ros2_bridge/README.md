@@ -116,6 +116,9 @@ the solves. Launch locomotion separately as usual.
 ros2 launch go2_dds_ros2_bridge fast_lio_localization.launch.py cbf_trace:=true
 ```
 
+For footprint mode, add `cbf_formulation:=footprint` to the launch command.
+Omitting it uses the formulation in `cbf_config` (circle by default).
+
 ```bash
 ros2 bag record -o cbf_debug /cbf/solve_trace /cbf/footprint_trace /cbf/timing_trace /cbf/memory_trace /cbf/snapshot /joint_states /Odometry /tf /tf_static
 ```

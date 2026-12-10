@@ -126,6 +126,9 @@ def _make_runtime_nodes(context, mode: str):
         raise ValueError("cbf_obstacle_memory requires cbf:=true")
     map_obstacles = localization and cbf_enabled and LaunchConfiguration("cbf_map_obstacles").perform(context).strip().lower() in ("true", "1", "yes") if localization else False
     cbf_config = LaunchConfiguration("cbf_config").perform(context)
+    cbf_formulation = LaunchConfiguration("cbf_formulation").perform(context).strip()
+    if cbf_formulation and cbf_formulation not in ("circle", "footprint"):
+        raise ValueError("cbf_formulation must be circle or footprint")
     cbf_mode = yaml.safe_load(Path(cbf_config).read_text())["cbf_control"]["ros__parameters"].get("cbf_mode", "static")
     if cbf_mode not in ("static", "dynamic"):
         raise ValueError("cbf_mode must be static or dynamic")
@@ -325,7 +328,8 @@ def _make_runtime_nodes(context, mode: str):
             output="screen",
             parameters=[cbf_config, {"reserve_rear_slots": map_obstacles,
                                      "obstacle_memory_enabled": cbf_memory,
-                                     "trace_enabled": LaunchConfiguration("cbf_trace").perform(context).lower() in ("true", "1", "yes")}],
+                                     "trace_enabled": LaunchConfiguration("cbf_trace").perform(context).lower() in ("true", "1", "yes"),
+                                     **({"cbf_formulation": cbf_formulation} if cbf_formulation else {})}],
             condition=IfCondition(LaunchConfiguration("cbf")),
         ),
         AffinityNode(
@@ -511,6 +515,10 @@ def generate_launch_description(mode: str = "odometry") -> LaunchDescription:
             DeclareLaunchArgument(
                 "cbf_trace", default_value="false",
                 description="Record per-cycle CBF solves on /cbf/solve_trace.",
+            ),
+            DeclareLaunchArgument(
+                "cbf_formulation", default_value="",
+                description="Override CBF formulation: circle or footprint; empty uses cbf_config.",
             ),
             DeclareLaunchArgument(
                 "cbf_obstacle_memory", default_value="false",
