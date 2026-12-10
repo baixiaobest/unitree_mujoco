@@ -2,9 +2,9 @@
 
 The controller defaults to `circle`. Select the experimental footprint controller
 with the launch argument `cbf_formulation:=footprint`.
-The supplied configuration uses four body-corner circles at `(0.22, ±0.14)` and
-`(-0.27, ±0.14)` m, plus a head circle at `(0.3183, 0)` m in `base_link`.
-Each has a 0.20 m radius; `footprint_d_margin_m` is added to each radius.
+The supplied configuration uses front circles at `(0.22, ±0.14)` m with 0.25 m
+radii and rear circles at `(-0.27, ±0.14)` m with 0.20 m radii, in `base_link`.
+`footprint_d_margin_m` is added to each radius.
 Configure 1–8 points using matching `footprint_x_m`, `footprint_y_m`, and
 `footprint_radius_m` arrays. Solver capacity is derived from the point count.
 Inspect `/cbf/debug_markers` in RViz and check leg coverage before hardware use.

@@ -7,10 +7,9 @@ cbf_control:
     cmd_topic: /cmd_vel
     # Switch with this single setting and restart the CBF launch.
     cbf_mode: static  # static or dynamic
-    # Four body corners plus a head point near the LiDAR, in base_link.
-    footprint_x_m: [0.22, 0.22, -0.27, -0.27, 0.3183]
-    footprint_y_m: [0.14, -0.14, 0.14, -0.14, 0.0]
-    footprint_radius_m: [0.20, 0.20, 0.20, 0.20, 0.20]
+    footprint_x_m: [0.22, 0.22, -0.27, -0.27]
+    footprint_y_m: [0.14, -0.14, 0.14, -0.14]
+    footprint_radius_m: [0.25, 0.25, 0.20, 0.20]
     footprint_yaw_tracking_tau_s: 0.30
     footprint_x_weight: 1.0
     footprint_y_weight: 1.0
@@ -51,7 +50,7 @@ cbf_control:
     footprint_tracking_tau_s: 0.30
     footprint_slack_penalty: 1000.0
     footprint_max_cbf_slack: 0.0
-    footprint_solver_time_limit_s: 0.012
+    footprint_solver_time_limit_s: 0.010
 
     # Nominal planar tracking and command/acceleration limits.
     kp_x: 3.0
