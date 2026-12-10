@@ -82,7 +82,9 @@ TEST(Filter, BytePreservationPaddingAndNonfinite) {
   put(data, 72, 0);
   put(data, 76, 0);
   View v(l, data, 2, 2, 48);
-  auto result = filter(v, Transform::from_degrees({0, 0, 0}));
+  auto t = Transform::from_degrees({0, 0, 0});
+  t.translation = {0, 0, 0};
+  auto result = filter(v, t);
   EXPECT_EQ(result.width, 2u);
   EXPECT_EQ(result.removed, 2u);
   ASSERT_EQ(result.data.size(), 40u);
@@ -94,9 +96,9 @@ TEST(Filter, BytePreservationPaddingAndNonfinite) {
 TEST(Filter, Float32InclusiveBoundaries) {
   auto t = Transform::from_degrees({0, 0, 0});
   t.translation = {0, 0, 0};
-  EXPECT_TRUE(t.removes(.38f, .4f, .3f));
+  EXPECT_TRUE(t.removes(.2683f, .4f, .3f));
   EXPECT_TRUE(t.removes(-.4f, -.4f, -.38f));
-  EXPECT_FALSE(t.removes(std::nextafter(.38f, INFINITY), 0, 0));
+  EXPECT_FALSE(t.removes(std::nextafter(.2683f, INFINITY), 0, 0));
   EXPECT_FALSE(t.removes(0, 0, INFINITY));
   EXPECT_FALSE(t.removes(NAN, 0, 0));
 }
@@ -109,6 +111,7 @@ TEST(Filter, EmptyAllAndNoneRemoved) {
       0u);
   data.resize(40);
   auto t = Transform::from_degrees({0, 0, 0});
+  t.translation = {0, 0, 0};
   EXPECT_EQ(filter(View(l, data, 2, 1, 40), t).width, 0u);
   put(data, 0, 2);
   put(data, 20, 2);
@@ -140,7 +143,7 @@ TEST(Filter, AllFloat32BoundaryNeighbors) {
   auto t = Transform::from_degrees({0, 0, 0});
   t.translation = {0, 0, 0};
   for (size_t axis = 0; axis < 3; ++axis) {
-    const std::array<float, 3> low{-.4f, -.4f, -.38f}, high{.38f, .4f, .3f};
+    const std::array<float, 3> low{-.4f, -.4f, -.38f}, high{.2683f, .4f, .3f};
     std::array<float, 3> p{};
     p[axis] = low[axis];
     EXPECT_TRUE(t.removes(p[0], p[1], p[2]));

@@ -204,7 +204,8 @@ struct Transform {
     float bx = r[0] * x + r[1] * y + r[2] * z + translation[0];
     float by = r[3] * x + r[4] * y + r[5] * z + translation[1];
     float bz = r[6] * x + r[7] * y + r[8] * z + translation[2];
-    return bx >= -.4f && bx <= .38f && by >= -.4f && by <= .4f && bz >= -.38f &&
+    // Leave 5 cm in front of the LiDAR origin (x = 0.3183 m) unmasked.
+    return bx >= -.4f && bx <= .2683f && by >= -.4f && by <= .4f && bz >= -.38f &&
            bz <= .3f;
   }
 };

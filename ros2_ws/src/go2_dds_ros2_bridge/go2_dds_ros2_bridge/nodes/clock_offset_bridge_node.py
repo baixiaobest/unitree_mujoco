@@ -46,7 +46,7 @@ OUTPUT_CLOUD_QOS = QoSProfile(
 
 # Coarse front exclusion region in base_link that removes both front legs and nearby self-returns.
 FRONT_LEG_FILTER_BOXES_BASE_LINK = (
-    ((-0.4, 0.38), (-0.4, 0.4), (-0.38, 0.3)),
+    ((-0.4, 0.2683), (-0.4, 0.4), (-0.38, 0.3)),  # 5 cm behind the LiDAR origin
 )
 POINT_FIELD_DTYPES = {
     PointField.INT8: np.dtype(np.int8),
