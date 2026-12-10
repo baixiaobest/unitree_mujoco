@@ -115,49 +115,15 @@ def replay(tmp_path):
     finally: value.close()
 
 
-def test_cpp_memory_emits_deskewed_physical_rays(tmp_path):
+def test_cpp_memory_uses_binned_scan_without_ray_topic(tmp_path):
     replay = Replay(tmp_path, obstacle_memory_enabled=True)
     try:
-        rays = []
-        replay.node.create_subscription(CbfRayScan, '/cbf/scan_rays', rays.append,
-            QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT))
-        transforms = []
-        for parent, child in [('test_map', 'test_base'), ('test_base', 'utlidar_lidar')]:
-            tf = TransformStamped()
-            tf.header.frame_id, tf.child_frame_id = parent, child
-            tf.transform.rotation.w = 1.
-            transforms.append(tf)
-        replay.tf.sendTransform(transforms)
-        replay.spin(.4)
-        start = replay.node.get_clock().now().nanoseconds - 500_000_000
-        first, second = cloud(start), cloud(start + 65_000_000, 1)
-        first.header.frame_id = second.header.frame_id = 'utlidar_lidar'
-        replay.pub.publish(first)
-        replay.pub.publish(second)
-        replay.spin_until(lambda: bool(rays))
-        result = rays[0]
-        assert result.capture_fov_deg == 180.
-        assert 0 < len(result.origins_xyz) == len(result.endpoints_xyz) <= 6150
-        np.testing.assert_allclose(result.origins_xyz, 0., atol=1e-6)
-        assert len(result.endpoints_xyz) % 3 == 0
-    finally:
-        replay.close()
-
-
-def test_cpp_memory_does_not_invent_ray_origins_for_other_frames(tmp_path):
-    replay = Replay(tmp_path, obstacle_memory_enabled=True)
-    try:
-        rays = []
-        replay.node.create_subscription(CbfRayScan, '/cbf/scan_rays', rays.append,
-            QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT))
         replay.transforms()
         start = replay.node.get_clock().now().nanoseconds - 500_000_000
         replay.pub.publish(cloud(start))
         replay.pub.publish(cloud(start + 65_000_000, 1))
-        replay.spin_until(lambda: bool(rays))
-        assert len(rays[0].endpoints_xyz) > 0
-        assert np.isfinite(rays[0].endpoints_xyz).all()
-        assert np.isnan(rays[0].origins_xyz).all()
+        replay.spin_until(lambda: bool(replay.data["cpp"]["xyz"]))
+        assert not replay.node.get_publishers_info_by_topic('/cbf/scan_rays')
     finally:
         replay.close()
 
@@ -297,39 +263,6 @@ def test_prediction_and_exact_tf_do_not_duplicate(tmp_path):
         replay.spin(.3)
         assert all(len(replay.data[b]['scan']) == 1 for b in replay.data)
     finally: replay.close()
-
-
-def test_memory_rays_do_not_clear_from_predicted_poses(tmp_path):
-    from geometry_msgs.msg import TwistStamped
-    from sensor_msgs.msg import Imu
-    replay = Replay(tmp_path, pose_prediction=True, pose_prediction_max_s=.2, obstacle_memory_enabled=True)
-    try:
-        rays = []
-        replay.node.create_subscription(CbfRayScan, '/cbf/scan_rays', rays.append,
-            QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT))
-        static_lidar(replay)
-        tf = TransformStamped()
-        tf.header.frame_id, tf.child_frame_id = 'test_base', 'utlidar_lidar'
-        tf.transform.rotation.w = 1.
-        replay.tf.sendTransform(tf)
-        start = replay.node.get_clock().now().nanoseconds - 500_000_000
-        end = start + 65_000_000 + round(float(np.float32(.06)) * 1e9)
-        dynamic_base(replay, [start - 100_000_000, start + 100_000_000])
-        velocity = replay.node.create_publisher(TwistStamped, '/estimated_velocity', 10)
-        gyro = replay.node.create_publisher(Imu, '/imu/data_fastlio', 10)
-        replay.spin_until(lambda: velocity.get_subscription_count() == 2 and gyro.get_subscription_count() == 2)
-        v = TwistStamped(); v.header.frame_id = 'test_base'; v.header.stamp = Time(nanoseconds=end - 5_000_000).to_msg()
-        w = Imu(); w.header.frame_id = 'body'; w.header.stamp = v.header.stamp
-        velocity.publish(v); gyro.publish(w); replay.spin(.1)
-        first, second = cloud(start), cloud(start + 65_000_000)
-        first.header.frame_id = second.header.frame_id = 'utlidar_lidar'
-        replay.pub.publish(first); replay.pub.publish(second)
-        replay.spin_until(lambda: bool(rays))
-        assert len(rays[0].origins_xyz) > 0
-        assert np.isnan(rays[0].origins_xyz).all()
-        assert np.isfinite(rays[0].endpoints_xyz).all()
-    finally:
-        replay.close()
 
 
 def test_prediction_rejects_missing_motion(tmp_path):

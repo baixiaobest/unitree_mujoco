@@ -2,10 +2,10 @@
 
 The C++ launch can add short-lived rear obstacle memory with
 `cbf_obstacle_memory:=true` (disabled by default). Its defaults are 10 cm
-cells, 2 m radius, 3 s lifetime, 100 cells, and three free scans; configure
+cells, 2 m radius, 3 s lifetime, and 100 cells; configure
 these under `cbf_world_state` in `config/cbf_control.yaml`. Up to 16 remembered rear
-points are added to the existing 64 QP points. Actual deskewed LiDAR returns
-provide free-space evidence; three scans must agree before clearing. Record
+points are added to the existing 64 QP points. Cells expire after 3 s without
+a new observation; distance and capacity limits can also remove them. Record
 `/cbf/memory_trace` with `cbf_trace:=true` to inspect memory in CBF replay.
 For live RViz visualization, add a **PointCloud2** display for `/cbf/debug_memory`
 with best-effort QoS. Set the style to squares and size to 0.1 m to show stored
@@ -13,9 +13,6 @@ cells in `cbf_world` at 10 Hz;
 the topic is available when obstacle memory is enabled.
 Remembered constraints inflate the configured clearance by one cell diagonal
 to account for the unobserved extent of an occupied cell.
-Clearing requires evidence at every retained 3D support, including distinct
-positions at the same height. Cells with more supports than the bounded
-record can hold remain until expiry or radius removal.
 The number of additional points can be lowered with `memory_max_constraints`
 under `cbf_control`.
 

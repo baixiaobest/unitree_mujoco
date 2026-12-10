@@ -54,132 +54,23 @@ TEST(ObstacleMemory, FullMemoryProtectsDirectionalCoverage) {
   EXPECT_NEAR(memory.points()[1].y, -0.5, 1e-9);
 }
 
-TEST(ObstacleMemory, ClearingNeedsThreePhysicalScansAndMatchingHeight) {
-  ObstacleMemory memory;
-  memory.observe(1, 0, 0.5, 0, 0, 0);
-  for (int i = 0; i < 4; ++i) {
-    memory.begin_scan();
-    memory.observe_free_ray(0, 0, 0, 2, 0, 0);  // passes below the return
-    memory.end_scan();
-  }
-  ASSERT_EQ(memory.points().size(), 1u);
-  for (int i = 0; i < 3; ++i) {
-    memory.begin_scan();
-    memory.observe_free_ray(0, 0, 0.5, 2, 0, 0.5);
-    memory.observe_free_ray(0, 0, 0.5, 2, 0, 0.5);  // one vote per scan
-    memory.end_scan();
-    EXPECT_EQ(memory.points().size(), i == 2 ? 0u : 1u);
-  }
-}
-
-TEST(ObstacleMemory, ClearThresholdIsConfigurable) {
-  ObstacleMemory memory(0.1, 2.0, 3.0, 100, 2);
-  memory.observe(1, 0, 0.5, 0, 0, 0);
-  for (int i = 0; i < 2; ++i) {
-    memory.begin_scan();
-    memory.observe_free_ray(0, 0, 0.5, 2, 0, 0.5);
-    memory.end_scan();
-  }
-  EXPECT_TRUE(memory.points().empty());
-}
-
-TEST(ObstacleMemory, ReturnOverridesFreeEvidence) {
-  ObstacleMemory memory;
-  memory.observe(1, 0, 0.5, 0, 0, 0);
-  for (int i = 0; i < 4; ++i) {
-    memory.begin_scan();
-    memory.observe_free_ray(0, 0, 0.5, 2, 0, 0.5);
-    memory.observe(1, 0, 0.5, i, 0, 0);
-    memory.end_scan();
-  }
+TEST(ObstacleMemory, UnobservedCellRemainsUntilTimeout) {
+  ObstacleMemory memory(0.1, 2.0, 3.0, 100);
+  memory.observe(0.5, 0.0, 0.2, 1.0, 0.0, 0.0);
+  for (int i = 0; i < 10; ++i) memory.begin_scan();
+  memory.prune(4.0, 0.0, 0.0);
   EXPECT_EQ(memory.points().size(), 1u);
-}
-
-TEST(ObstacleMemory, ClearingRequiresEvidenceAtAllObservedHeights) {
-  ObstacleMemory memory;
-  memory.observe(1, 0, 0.2, 0, 0, 0);
-  memory.observe(1, 0, 0.8, 0, 0, 0);
-  for (int i = 0; i < 4; ++i) {
-    memory.begin_scan();
-    memory.observe_free_ray(0, 0, 0.2, 2, 0, 0.2);
-    memory.end_scan();
-  }
-  ASSERT_EQ(memory.points().size(), 1u);
-  for (int i = 0; i < 3; ++i) {
-    memory.begin_scan();
-    memory.observe_free_ray(0, 0, 0.2, 2, 0, 0.2);
-    memory.observe_free_ray(0, 0, 0.8, 2, 0, 0.8);
-    memory.end_scan();
-  }
+  memory.prune(4.01, 0.0, 0.0);
   EXPECT_TRUE(memory.points().empty());
+  EXPECT_EQ(memory.expired(), 1u);
 }
 
-TEST(ObstacleMemory, UntrackedHeightSupportDisablesEarlyClearing) {
+TEST(ObstacleMemory, FootprintClearsOnlyPointsInsideRotatedBody) {
   ObstacleMemory memory;
-  for (int i = 0; i < 5; ++i) memory.observe(1, 0, i * 0.2, 0, 0, 0);
-  ASSERT_EQ(memory.points().size(), 1u);
-  ASSERT_TRUE(memory.points()[0].support_overflow);
-  for (int scan = 0; scan < 4; ++scan) {
-    memory.begin_scan();
-    for (int i = 0; i < 5; ++i) memory.observe_free_ray(0, 0, i * 0.2, 2, 0, i * 0.2);
-    memory.end_scan();
-  }
-  EXPECT_EQ(memory.points().size(), 1u);
-  memory.prune(4, 0, 0);
-  EXPECT_TRUE(memory.points().empty());
-}
-
-TEST(ObstacleMemory, SameHeightReturnsAtDifferentPositionsRequireSeparateEvidence) {
-  for (const bool separate_scans : {false, true}) {
-    ObstacleMemory memory;
-    memory.observe(1.01, 0.01, 0.2, 0, 0, 0);
-    if (separate_scans) { memory.end_scan(); memory.begin_scan(); }
-    memory.observe(1.09, 0.09, 0.2, 1, 0, 0);
-    ASSERT_EQ(memory.points().size(), 1u);
-    ASSERT_EQ(memory.points()[0].support_count, 2u);
-    for (int scan = 0; scan < 3; ++scan) {
-      memory.begin_scan();
-      memory.observe_free_ray(0, .01, .2, 2, .01, .2);
-      memory.end_scan();
-    }
-    ASSERT_EQ(memory.points().size(), 1u);
-    for (int scan = 0; scan < 3; ++scan) {
-      memory.begin_scan();
-      memory.observe_free_ray(0, .01, .2, 2, .01, .2);
-      memory.observe_free_ray(0, .09, .2, 2, .09, .2);
-      memory.end_scan();
-    }
-    EXPECT_TRUE(memory.points().empty());
-  }
-}
-
-TEST(ObstacleMemory, SpatialSupportOverflowRetainsCellUntilExpiry) {
-  ObstacleMemory memory;
-  for (const auto & xy : {std::array<double, 2>{1.01, .01}, {1.05, .01}, {1.09, .01},
-                          {1.01, .05}, {1.09, .09}}) {
-    memory.observe(xy[0], xy[1], .2, 0, 0, 0);
-  }
-  ASSERT_EQ(memory.points().size(), 1u);
-  ASSERT_TRUE(memory.points()[0].support_overflow);
-  for (int scan = 0; scan < 3; ++scan) {
-    memory.begin_scan();
-    for (double y : {.01, .05, .09}) memory.observe_free_ray(0, y, .2, 2, y, .2);
-    memory.end_scan();
-  }
-  EXPECT_EQ(memory.points().size(), 1u);
-  memory.prune(4., 0, 0);
-  EXPECT_TRUE(memory.points().empty());
-}
-
-TEST(ObstacleMemory, MergedSupportUsesConservativeClearingTolerance) {
-  ObstacleMemory memory;
-  memory.observe(1.01, .05, .2, 0, 0, 0);
-  memory.observe(1.01, .062, .2, 0, 0, 0);
-  ASSERT_EQ(memory.points()[0].support_count, 1u);
-  for (int scan = 0; scan < 3; ++scan) {
-    memory.begin_scan();
-    memory.observe_free_ray(0, .03, .2, 2, .03, .2);
-    memory.end_scan();
-  }
-  EXPECT_EQ(memory.points().size(), 1u);
+  memory.observe(0.0, 0.15, 0.2, 1.0, 0.0, 0.0);
+  memory.observe(0.0, 0.25, 0.2, 1.0, 0.0, 0.0);
+  memory.observe(0.1, 0.0, 0.2, 1.0, 0.0, 0.0);
+  memory.clear_footprint(0.0, 0.0, 1.5707963267948966, 0.1881, 0.04675);
+  ASSERT_EQ(memory.points().size(), 2u);
+  EXPECT_EQ(memory.cleared(), 1u);
 }

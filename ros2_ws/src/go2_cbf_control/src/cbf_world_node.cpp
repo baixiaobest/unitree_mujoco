@@ -37,7 +37,6 @@
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_control_snapshot.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_memory_snapshot.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_scan3_d.hpp>
-#include <go2_dds_ros2_bridge_msgs/msg/cbf_ray_scan.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_world_scan.hpp>
 
 #include "go2_cbf_control/world_core.hpp"
@@ -129,10 +128,8 @@ class CbfWorldNode final : public rclcpp::Node {
       memory_radius_ = declare_parameter("memory_radius_m", 2.0);
       memory_timeout_ = declare_parameter("memory_timeout_s", 3.0);
       const int capacity = declare_parameter("memory_capacity", 100);
-      const int clear_scans = declare_parameter("memory_clear_scans", 3);
       if (capacity < 1 || capacity > 1000) throw std::invalid_argument("memory_capacity must be between 1 and 1000");
-      if (clear_scans < 1 || clear_scans > 100) throw std::invalid_argument("memory_clear_scans must be between 1 and 100");
-      memory_ = std::make_unique<ObstacleMemory>(resolution, memory_radius_, memory_timeout_, capacity, clear_scans);
+      memory_ = std::make_unique<ObstacleMemory>(resolution, memory_radius_, memory_timeout_, capacity);
     }
     publish_on_change_ = declare_parameter("publish_on_change", true);
     validate_parameters();
@@ -160,21 +157,9 @@ class CbfWorldNode final : public rclcpp::Node {
     velocity_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
       "/estimated_velocity", rclcpp::SensorDataQoS(),
       [this](geometry_msgs::msg::TwistStamped::ConstSharedPtr message) { velocity_callback(message); });
-    if (memory_enabled_) {
-      ray_scan_sub_ = create_subscription<go2_dds_ros2_bridge_msgs::msg::CbfRayScan>(
-        "/cbf/scan_rays", rclcpp::SensorDataQoS(),
-        [this](go2_dds_ros2_bridge_msgs::msg::CbfRayScan::ConstSharedPtr message) {
-          if (message->origins_xyz.size() != message->endpoints_xyz.size() ||
-              message->origins_xyz.size() % 3 != 0 || message->origins_xyz.size() > 6200 ||
-              !std::isfinite(message->capture_fov_deg) || message->capture_fov_deg <= 0 || message->capture_fov_deg >= 360) return;
-          auto scan = CbfScan3D::ConstSharedPtr(message, &message->scan);
-          scan_callback(scan, message);
-        });
-    } else {
-      scan_sub_ = create_subscription<CbfScan3D>(
-        "/cbf/scan_xyz", rclcpp::SensorDataQoS(),
-        [this](CbfScan3D::ConstSharedPtr message) { scan_callback(message); });
-    }
+    scan_sub_ = create_subscription<CbfScan3D>(
+      "/cbf/scan_xyz", rclcpp::SensorDataQoS(),
+      [this](CbfScan3D::ConstSharedPtr message) { scan_callback(message); });
 
     world_pub_ = create_publisher<CbfWorldScan>("/cbf/world_scan", 10);
     snapshot_pub_ = create_publisher<CbfControlSnapshot>("/cbf/snapshot", 1);
@@ -347,8 +332,7 @@ class CbfWorldNode final : public rclcpp::Node {
     append_sample(velocities_, sample);
   }
 
-  void scan_callback(const CbfScan3D::ConstSharedPtr & message,
-                     go2_dds_ros2_bridge_msgs::msg::CbfRayScan::ConstSharedPtr rays = {}) {
+  void scan_callback(const CbfScan3D::ConstSharedPtr & message) {
     const int64_t stamp = stamp_ns(message->header.stamp);
     if (message->header.frame_id != "base_link" || stamp < started_ ||
         stamp_ns(message->scan_start) > stamp) {
@@ -356,7 +340,7 @@ class CbfWorldNode final : public rclcpp::Node {
     }
     if (!pending_.empty() && stamp <= stamp_ns(pending_.back().scan->header.stamp)) return;
     if (!scans_.empty() && stamp <= stamp_ns(scans_.back().header.stamp)) return;
-    pending_.push_back({message, std::move(rays)});
+    pending_.push_back({message});
     while (pending_.size() > kPendingCapacity) pending_.pop_front();
   }
 
@@ -523,7 +507,6 @@ class CbfWorldNode final : public rclcpp::Node {
 
       while (!pending_.empty()) {
         const CbfScan3D::ConstSharedPtr raw = pending_.front().scan;
-        const auto rays = pending_.front().rays;
         const int64_t stamp = stamp_ns(raw->header.stamp);
         if (now - stamp_ns(raw->scan_start) > scan_age_ns ||
             (!poses_.empty() && stamp < poses_.front().stamp_ns)) {
@@ -546,45 +529,18 @@ class CbfWorldNode final : public rclcpp::Node {
           const double stamp_s = static_cast<double>(stamp) * 1e-9;
           memory_->prune(stamp_s, capture_position.x(), capture_position.y());
           memory_->begin_scan();
-          if (rays) {
-            const Eigen::Matrix3d transform = reference.rotation * rotation;
-            const Eigen::Vector3d shift = reference.rotation * position + reference.translation +
-              transform * reference.body_base_offset;
-            for (std::size_t i = 0; i < rays->origins_xyz.size(); i += 3) {
-              const Eigen::Vector3d origin = transform * Eigen::Vector3d(
-                rays->origins_xyz[i], rays->origins_xyz[i + 1], rays->origins_xyz[i + 2]) + shift;
-              const Eigen::Vector3d end = transform * Eigen::Vector3d(
-                rays->endpoints_xyz[i], rays->endpoints_xyz[i + 1], rays->endpoints_xyz[i + 2]) + shift;
-              memory_->observe_free_ray(origin.x(), origin.y(), origin.z(), end.x(), end.y(), end.z());
-            }
+          for (int bin = 0; bin < 128; ++bin) {
+            if (raw->hits[bin] != 1) continue;
+            const Eigen::Vector3d local(raw->points_xyz_m[3 * bin], raw->points_xyz_m[3 * bin + 1],
+                                        raw->points_xyz_m[3 * bin + 2]);
+            if (!local.allFinite() || local.x() <= 0) continue;
+            const Eigen::Vector3d p = capture_position + world_body_rotation * local;
+            memory_->observe(p.x(), p.y(), p.z(), stamp_s, capture_position.x(), capture_position.y());
           }
-          // Reduced hits are synthetic bin representatives. Store an actual
-          // physical endpoint close to each accepted hit, never the synthetic
-          // endpoint itself. A missing physical sample leaves the bin empty.
-          if (rays) {
-            std::array<double, 128> best;
-            std::array<Eigen::Vector3d, 128> actual;
-            best.fill(std::numeric_limits<double>::infinity());
-            for (std::size_t i = 0; i < rays->endpoints_xyz.size(); i += 3) {
-              const Eigen::Vector3d p(rays->endpoints_xyz[i], rays->endpoints_xyz[i + 1], rays->endpoints_xyz[i + 2]);
-              if (!p.allFinite() || p.x() <= 0 || p.head<2>().norm() > memory_radius_ + 0.2) continue;
-              const double angle = std::atan2(p.y(), p.x());
-              const double fov = rays->capture_fov_deg * M_PI / 180.0;
-              if (angle < -fov / 2 || angle > fov / 2) continue;
-              const int bin = std::clamp(static_cast<int>((angle / fov + 0.5) * 128), 0, 127);
-              if (raw->hits[bin] != 1) continue;
-              const Eigen::Vector3d reduced(raw->points_xyz_m[bin * 3], raw->points_xyz_m[bin * 3 + 1], raw->points_xyz_m[bin * 3 + 2]);
-              const double error = (p - reduced).norm();
-              if (error < best[bin] && error <= 0.15) { best[bin] = error; actual[bin] = p; }
-            }
-            for (std::size_t i = 0; i < 128; ++i) {
-              if (!std::isfinite(best[i])) continue;
-              const Eigen::Vector3d p = reference.rotation * position + reference.translation +
-                world_body_rotation * (actual[i] + reference.body_base_offset);
-              memory_->observe(p.x(), p.y(), p.z(), stamp_s, capture_position.x(), capture_position.y());
-            }
-          }
-          memory_->end_scan();
+          // Use the torso collision box from go2_description (0.3762 x
+          // 0.0935 m), not the larger CBF clearance radius.
+          memory_->clear_footprint(capture_position.x(), capture_position.y(),
+                                   world.capture_yaw, 0.1881, 0.04675);
           memory_scans_.push_back({world.sequence, stamp, memory_->points(), memory_->cap_hits(), memory_->evictions(),
                                    memory_->cleared(), memory_->expired(), memory_->out_of_range()});
           while (memory_scans_.size() > kScanCapacity) memory_scans_.pop_front();
@@ -749,7 +705,6 @@ class CbfWorldNode final : public rclcpp::Node {
   std::deque<VelocitySample> velocities_;
   struct PendingScan {
     CbfScan3D::ConstSharedPtr scan;
-    go2_dds_ros2_bridge_msgs::msg::CbfRayScan::ConstSharedPtr rays;
   };
   std::deque<PendingScan> pending_;
   ScanRing scans_;
@@ -777,7 +732,6 @@ class CbfWorldNode final : public rclcpp::Node {
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr pose_sub_;
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr velocity_sub_;
   rclcpp::Subscription<CbfScan3D>::SharedPtr scan_sub_;
-  rclcpp::Subscription<go2_dds_ros2_bridge_msgs::msg::CbfRayScan>::SharedPtr ray_scan_sub_;
   rclcpp::Publisher<CbfWorldScan>::SharedPtr world_pub_;
   rclcpp::Publisher<CbfControlSnapshot>::SharedPtr snapshot_pub_;
   rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfMemorySnapshot>::SharedPtr memory_pub_;

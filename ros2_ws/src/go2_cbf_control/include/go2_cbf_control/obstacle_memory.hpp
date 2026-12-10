@@ -11,26 +11,20 @@
 namespace go2_cbf_control {
 
 struct MemoryPoint {
-  struct Support { double x{}, y{}, z{}; bool seen_free{}; };
   double x, y, z, observed_at;
   std::int64_t cell_x, cell_y;
-  unsigned free_scans{};
   bool seen_occupied{};
-  std::array<Support, 4> supports{};
-  std::size_t support_count{};
-  bool support_overflow{};
 };
 
 // The caller supplies points in a continuous frame and monotonic timestamps.
-// The component does not infer free space from reduced or synthetic rays.
+// Cells persist until timeout, radius removal, or capacity eviction.
 class ObstacleMemory {
  public:
   explicit ObstacleMemory(double resolution = 0.1, double radius = 2.0,
-                          double timeout = 3.0, std::size_t capacity = 100,
-                          unsigned clear_scans = 3)
-  : resolution_(resolution), radius_(radius), timeout_(timeout), capacity_(capacity), clear_scans_(clear_scans) {
+                          double timeout = 3.0, std::size_t capacity = 100)
+  : resolution_(resolution), radius_(radius), timeout_(timeout), capacity_(capacity) {
     if (!std::isfinite(resolution) || !std::isfinite(radius) || !std::isfinite(timeout) ||
-        resolution <= 0 || radius <= 0 || timeout <= 0 || capacity == 0 || clear_scans == 0) {
+        resolution <= 0 || radius <= 0 || timeout <= 0 || capacity == 0) {
       throw std::invalid_argument("Invalid obstacle memory configuration");
     }
     points_.reserve(capacity);
@@ -38,52 +32,8 @@ class ObstacleMemory {
 
   void clear() { points_.clear(); }
 
-  // The caller must provide actual, deskewed physical ray endpoints, not
-  // angular-bin summaries. One observation per scan counts toward clearing.
   void begin_scan() {
-    for (auto & p : points_) {
-      p.seen_occupied = false;
-      for (std::size_t i = 0; i < p.support_count; ++i) p.supports[i].seen_free = false;
-    }
-  }
-
-  void observe_free_ray(double ox, double oy, double oz, double ex, double ey, double ez) {
-    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz) ||
-        !std::isfinite(ex) || !std::isfinite(ey) || !std::isfinite(ez)) return;
-    const double dx = ex - ox, dy = ey - oy, dz = ez - oz;
-    const double length2 = dx * dx + dy * dy + dz * dz;
-    if (!(length2 > 0)) return;
-    const double length = std::sqrt(length2);
-    // A support may represent returns within merge_radius of its location.
-    // Reserve that distance inside the clearing radius so every merged return
-    // is still within the original evidence radius (triangle inequality).
-    const double merge_radius = resolution_ * 0.125;
-    const double clearing_radius = resolution_ * 0.25 - merge_radius;
-    const double clearance2 = clearing_radius * clearing_radius;
-    for (auto & p : points_) {
-      if (p.support_overflow) continue;
-      for (std::size_t i = 0; i < p.support_count; ++i) {
-        auto & support = p.supports[i];
-        const double t = ((support.x - ox) * dx + (support.y - oy) * dy + (support.z - oz) * dz) / length2;
-        if (t <= 0 || t >= 1 || (1 - t) * length < resolution_) continue;
-        const double px = ox + t * dx - support.x, py = oy + t * dy - support.y, pz = oz + t * dz - support.z;
-        if (px * px + py * py + pz * pz <= clearance2) support.seen_free = true;
-      }
-    }
-  }
-
-  void end_scan() {
-    for (auto & p : points_) {
-      if (p.seen_occupied) p.free_scans = 0;
-      else if (!p.support_overflow && p.support_count > 0 &&
-               std::all_of(p.supports.begin(), p.supports.begin() + p.support_count,
-                           [](const auto & support) { return support.seen_free; })) ++p.free_scans;
-    }
-    const auto previous_size = points_.size();
-    points_.erase(std::remove_if(points_.begin(), points_.end(), [&](const MemoryPoint & p) {
-      return p.free_scans >= clear_scans_;
-    }), points_.end());
-    cleared_ += previous_size - points_.size();
+    for (auto & p : points_) p.seen_occupied = false;
   }
 
   void prune(double now, double robot_x, double robot_y) {
@@ -92,6 +42,19 @@ class ObstacleMemory {
       if (std::hypot(p.x - robot_x, p.y - robot_y) > radius_) { ++out_of_range_; return true; }
       return false;
     }), points_.end());
+  }
+
+  // Remove representative points inside the measured body footprint.
+  void clear_footprint(double x, double y, double yaw, double half_length, double half_width) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(yaw)) return;
+    const double c = std::cos(yaw), s = std::sin(yaw);
+    const auto before = points_.size();
+    points_.erase(std::remove_if(points_.begin(), points_.end(), [&](const MemoryPoint & p) {
+      const double dx = p.x - x, dy = p.y - y;
+      return std::abs(c * dx + s * dy) < half_length &&
+             std::abs(-s * dx + c * dy) < half_width;
+    }), points_.end());
+    cleared_ += before - points_.size();
   }
 
   void observe(double x, double y, double z, double now, double robot_x, double robot_y) {
@@ -111,8 +74,7 @@ class ObstacleMemory {
                                 std::hypot(p.x - robot_x, p.y - robot_y)) {
           p.x = x; p.y = y; p.z = z;
         }
-        p.observed_at = now; p.free_scans = 0; p.seen_occupied = true;
-        add_support(p, x, y, z);
+        p.observed_at = now; p.seen_occupied = true;
         return;
       }
     }
@@ -148,13 +110,11 @@ class ObstacleMemory {
         farthest = std::hypot(points_[victim].x - robot_x, points_[victim].y - robot_y);
       }
       if (nearest[sector(x, y)] != points_.size() && std::hypot(x - robot_x, y - robot_y) >= farthest) return;
-      points_[victim] = {x, y, z, now, ix, iy, 0, true};
-      add_support(points_[victim], x, y, z);
+      points_[victim] = {x, y, z, now, ix, iy, true};
       ++evictions_;
       return;
     }
-    points_.push_back({x, y, z, now, ix, iy, 0, true});
-    add_support(points_.back(), x, y, z);
+    points_.push_back({x, y, z, now, ix, iy, true});
   }
 
   std::vector<std::size_t> select_rear(double x, double y, double yaw,
@@ -195,19 +155,8 @@ class ObstacleMemory {
   std::uint64_t out_of_range() const { return out_of_range_; }
 
  private:
-  void add_support(MemoryPoint & point, double x, double y, double z) {
-    for (std::size_t i = 0; i < point.support_count; ++i) {
-      const auto & support = point.supports[i];
-      const double dx = x - support.x, dy = y - support.y, dz = z - support.z;
-      const double merge_radius = resolution_ * 0.125;
-      if (dx * dx + dy * dy + dz * dz <= merge_radius * merge_radius) return;
-    }
-    if (point.support_count == point.supports.size()) { point.support_overflow = true; return; }
-    point.supports[point.support_count++] = {x, y, z, false};
-  }
   double resolution_, radius_, timeout_;
   std::size_t capacity_;
-  unsigned clear_scans_;
   std::vector<MemoryPoint> points_;
   std::uint64_t cap_hits_{};
   std::uint64_t evictions_{};

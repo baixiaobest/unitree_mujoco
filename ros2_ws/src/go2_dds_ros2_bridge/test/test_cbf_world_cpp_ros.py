@@ -87,7 +87,7 @@ def test_cpp_memory_observation_survives_passing_and_reaches_qp_trace(tmp_path):
         broadcaster.sendTransform(static_transforms(harness))
         pose_pub = harness.create_publisher(Odometry, "/Odometry", 10)
         velocity_pub = harness.create_publisher(TwistStamped, "/estimated_velocity", 10)
-        ray_pub = harness.create_publisher(CbfRayScan, "/cbf/scan_rays", qos_profile_sensor_data)
+        ray_pub = harness.create_publisher(CbfScan3D, "/cbf/scan_xyz", qos_profile_sensor_data)
         policy_pub = harness.create_publisher(TwistStamped, "/policy_vel", 10)
         snapshots, traces, markers = [], [], []
         harness.create_subscription(CbfMemorySnapshot, "/cbf/memory_snapshot", snapshots.append, qos_profile_sensor_data)
@@ -115,18 +115,15 @@ def test_cpp_memory_observation_survives_passing_and_reaches_qp_trace(tmp_path):
             policy.twist.linear.x = 0.1
             policy_pub.publish(policy)
             if elapsed - last_scan > 0.12:
-                msg = CbfRayScan()
-                msg.capture_fov_deg = 180.0
-                msg.scan.header = velocity.header
-                msg.scan.scan_start = Time(nanoseconds=now - 50_000_000).to_msg()
-                msg.scan.sequence = sequence
+                msg = CbfScan3D()
+                msg.header = velocity.header
+                msg.scan_start = Time(nanoseconds=now - 50_000_000).to_msg()
+                msg.sequence = sequence
                 sequence += 1
                 if x == 0.0:
                     # One physical return agrees with an accepted front-bin hit.
-                    msg.scan.hits[64] = 1
-                    msg.scan.points_xyz_m[192:195] = [0.5, 0.0, 0.2]
-                    msg.origins_xyz = [0.0, 0.0, 0.3]
-                    msg.endpoints_xyz = [0.5, 0.0, 0.2]
+                    msg.hits[64] = 1
+                    msg.points_xyz_m[192:195] = [0.5, 0.0, 0.2]
                 ray_pub.publish(msg)
                 last_scan = elapsed
             rclpy.spin_once(harness, timeout_sec=0.01)
@@ -148,17 +145,17 @@ def test_cpp_memory_observation_survives_passing_and_reaches_qp_trace(tmp_path):
         rclpy.shutdown()
 
 
-def test_cpp_memory_is_cleared_by_three_physical_ray_scans(tmp_path):
+def test_cpp_memory_expires_despite_farther_bin_returns(tmp_path):
     assert int(os.environ.get("ROS_DOMAIN_ID", "0")) != 0, "Use an isolated ROS domain"
     rclpy.init()
     harness = Node("cbf_memory_clearing_test")
-    world = Process(world_executable(), {"obstacle_memory_enabled": True}, {}, tmp_path / "clear_world.log")
+    world = Process(world_executable(), {"obstacle_memory_enabled": True, "memory_timeout_s": 1.0}, {}, tmp_path / "clear_world.log")
     try:
         broadcaster = StaticTransformBroadcaster(harness)
         broadcaster.sendTransform(static_transforms(harness))
         pose_pub = harness.create_publisher(Odometry, "/Odometry", 10)
         velocity_pub = harness.create_publisher(TwistStamped, "/estimated_velocity", 10)
-        ray_pub = harness.create_publisher(CbfRayScan, "/cbf/scan_rays", qos_profile_sensor_data)
+        ray_pub = harness.create_publisher(CbfScan3D, "/cbf/scan_xyz", qos_profile_sensor_data)
         snapshots = []
         harness.create_subscription(CbfMemorySnapshot, "/cbf/memory_snapshot", snapshots.append, qos_profile_sensor_data)
         start = time.monotonic()
@@ -175,25 +172,23 @@ def test_cpp_memory_is_cleared_by_three_physical_ray_scans(tmp_path):
             velocity.header.frame_id, velocity.header.stamp = "base_link", stamp
             velocity_pub.publish(velocity)
             if elapsed - last_scan > 0.12:
-                msg = CbfRayScan()
-                msg.capture_fov_deg = 180.0
-                msg.scan.header = velocity.header
-                msg.scan.scan_start = Time(nanoseconds=now - 50_000_000).to_msg()
-                msg.scan.sequence = sequence
+                msg = CbfScan3D()
+                msg.header = velocity.header
+                msg.scan_start = Time(nanoseconds=now - 50_000_000).to_msg()
+                msg.sequence = sequence
                 sequence += 1
-                msg.origins_xyz = [0.0, 0.0, 0.3]
                 if elapsed < 1.7:
-                    msg.scan.hits[64] = 1
-                    msg.scan.points_xyz_m[192:195] = [0.5, 0.0, 0.2]
-                    msg.endpoints_xyz = [0.5, 0.0, 0.2]
+                    msg.hits[64] = 1
+                    msg.points_xyz_m[192:195] = [0.5, 0.0, 0.2]
                 else:
-                    msg.endpoints_xyz = [2.0, 0.0, -0.1]
+                    msg.capture_points_xyz_m[384:387] = [2.0, 0.0, 0.2]
+                    msg.ray_states[128] = 2
                 ray_pub.publish(msg)
                 last_scan = elapsed
             rclpy.spin_once(harness, timeout_sec=0.01)
             assert world.process.poll() is None, world.log_text()
         assert any(msg.state.valid and msg.x for msg in snapshots), world.log_text()
-        assert any(msg.state.valid and not msg.x and msg.cleared >= 1 for msg in snapshots), world.log_text()
+        assert any(msg.state.valid and not msg.x and msg.expired >= 1 and msg.cleared == 0 for msg in snapshots), world.log_text()
     finally:
         world.close()
         harness.destroy_node()
