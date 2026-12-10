@@ -239,16 +239,17 @@ class CbfWorldNode final : public rclcpp::Node {
     std::string session;
     std::string reason;
     bool valid{};
+    bool yaw_rate_valid{};
     int64_t stamp_ns{};
-    double x{}, y{}, yaw{}, vx{}, vy{}, gap{};
+    double x{}, y{}, yaw{}, vx{}, vy{}, yaw_rate{}, gap{};
     int64_t scan_stamp_ns{};
     uint32_t scan_sequence{};
     int64_t map_stamp_ns{};
     bool map_merged{};
 
     bool operator==(const PublishKey & other) const {
-      return valid == other.valid && stamp_ns == other.stamp_ns && x == other.x && y == other.y &&
-             yaw == other.yaw && vx == other.vx && vy == other.vy && gap == other.gap &&
+      return valid == other.valid && yaw_rate_valid == other.yaw_rate_valid && stamp_ns == other.stamp_ns && x == other.x && y == other.y &&
+             yaw == other.yaw && vx == other.vx && vy == other.vy && yaw_rate == other.yaw_rate && gap == other.gap &&
              scan_stamp_ns == other.scan_stamp_ns && scan_sequence == other.scan_sequence &&
              map_stamp_ns == other.map_stamp_ns && map_merged == other.map_merged &&
              session == other.session &&
@@ -331,10 +332,13 @@ class CbfWorldNode final : public rclcpp::Node {
   void velocity_callback(const geometry_msgs::msg::TwistStamped::ConstSharedPtr & message) {
     if (message->header.frame_id != "base_link") return;
     const auto & linear = message->twist.linear;
+    const auto & angular = message->twist.angular;
     if (!std::isfinite(linear.x) || !std::isfinite(linear.y) || !std::isfinite(linear.z)) return;
     VelocitySample sample;
     sample.stamp_ns = stamp_ns(message->header.stamp);
     sample.velocity = Eigen::Vector3d(linear.x, linear.y, linear.z);
+    sample.angular_velocity_valid = std::isfinite(angular.x) && std::isfinite(angular.y) && std::isfinite(angular.z);
+    if (sample.angular_velocity_valid) sample.angular_velocity = Eigen::Vector3d(angular.x, angular.y, angular.z);
     append_sample(velocities_, sample);
   }
 
@@ -608,6 +612,8 @@ class CbfWorldNode final : public rclcpp::Node {
       snapshot_.robot_yaw = state.yaw;
       snapshot_.velocity_xy_mps[0] = state.velocity.x();
       snapshot_.velocity_xy_mps[1] = state.velocity.y();
+      snapshot_.yaw_rate_radps = state.yaw_rate;
+      snapshot_.yaw_rate_valid = state.yaw_rate_valid;
       snapshot_.interpolation_gap_s = state.gap_s;
       snapshot_.scan = scans_.at(*eligible);
       if (map_merged_) {
@@ -624,6 +630,8 @@ class CbfWorldNode final : public rclcpp::Node {
       snapshot_.robot_yaw = 0.0;
       snapshot_.velocity_xy_mps[0] = 0.0;
       snapshot_.velocity_xy_mps[1] = 0.0;
+      snapshot_.yaw_rate_radps = 0.0;
+      snapshot_.yaw_rate_valid = false;
       snapshot_.interpolation_gap_s = 0.0;
       snapshot_.scan = CbfWorldScan{};
       if (memory_) { memory_->clear(); memory_scans_.clear(); }
@@ -648,6 +656,8 @@ class CbfWorldNode final : public rclcpp::Node {
     key.yaw = snapshot_.robot_yaw;
     key.vx = snapshot_.velocity_xy_mps[0];
     key.vy = snapshot_.velocity_xy_mps[1];
+    key.yaw_rate = snapshot_.yaw_rate_radps;
+    key.yaw_rate_valid = snapshot_.yaw_rate_valid;
     key.gap = snapshot_.interpolation_gap_s;
     key.scan_stamp_ns = stamp_ns(snapshot_.scan.header.stamp);
     key.scan_sequence = snapshot_.scan.sequence;

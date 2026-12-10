@@ -91,6 +91,30 @@ TEST(WorldCore, YawWrapAndQuaternionSign) {
   EXPECT_TRUE(blend.coeffs().isApprox(half.coeffs(), 1e-9));
 }
 
+TEST(WorldCore, AngularVelocityIsAlignedAndRotatedWithItsOwnPose) {
+  std::deque<PoseSample> poses{
+    pose(0, Eigen::Vector3d::Zero(), 0.0),
+    pose(100'000'000, Eigen::Vector3d::Zero(), 0.0)};
+  std::deque<VelocitySample> velocities;
+  VelocitySample a, b;
+  a.stamp_ns = 0; b.stamp_ns = 100'000'000;
+  a.angular_velocity = Eigen::Vector3d(0, 0, 1);
+  b.angular_velocity = Eigen::Vector3d(0, 0, 3);
+  velocities.push_back(a); velocities.push_back(b);
+  AlignedState state;
+  std::string reason;
+  ASSERT_TRUE(aligned_state(poses, velocities, 0, velocities.size(), Eigen::Matrix3d::Identity(),
+    Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), 50'000'000, 100'000'000,
+    100'000'000, state, reason)) << reason;
+  EXPECT_NEAR(state.yaw_rate, 2.0, 1e-12);
+  EXPECT_TRUE(state.yaw_rate_valid);
+  velocities[0].angular_velocity_valid = false;
+  ASSERT_TRUE(aligned_state(poses, velocities, 0, velocities.size(), Eigen::Matrix3d::Identity(),
+    Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), 50'000'000, 100'000'000,
+    100'000'000, state, reason)) << reason;
+  EXPECT_FALSE(state.yaw_rate_valid);
+}
+
 TEST(WorldCore, GapIsNotScanAge) {
   std::deque<PoseSample> history;
   history.push_back(pose(0, Eigen::Vector3d::Zero(), 0.0));

@@ -261,7 +261,7 @@ def joint_state_at(states, stamp, max_age=0.2):
     return {"positions": positions if age <= max_age else {}, "age": age, "fresh": age <= max_age}
 
 
-def cbf_frame(record, dropped):
+def cbf_frame(record, dropped, footprint_record=None):
     def finite(value):
         return float(value) if math.isfinite(value) else None
     points = []
@@ -273,10 +273,52 @@ def cbf_frame(record, dropped):
                        "residual": finite(residual) if residual is not None else None,
                        "relaxed": finite(residual + record.slack[i]) if residual is not None else None,
                        "slack": record.slack[i], "distance": math.hypot(x-record.robot_x, y-record.robot_y)})
+    formulation = "footprint" if footprint_record is not None else (
+        "footprint_missing" if record.status.startswith("footprint:") else "circle")
+    footprint = []
+    constraints = points
+    if formulation == "footprint_missing":
+        constraints = []
+        for point in points:
+            point.update(residual=None, relaxed=None, slack=0)
+    if formulation == "footprint":
+        footprint = [{"x": x, "y": y, "radius": radius} for x, y, radius in zip(
+            footprint_record.footprint_x, footprint_record.footprint_y, footprint_record.footprint_radius)]
+        constraints = []
+        c, s = math.cos(record.yaw), math.sin(record.yaw)
+        for values in zip(footprint_record.footprint_obstacle_index, footprint_record.footprint_point_index,
+                          footprint_record.footprint_obstacle_memory, footprint_record.footprint_retained, footprint_record.footprint_a_x,
+                          footprint_record.footprint_a_y, footprint_record.footprint_a_yaw, footprint_record.footprint_b,
+                          footprint_record.footprint_slack, footprint_record.footprint_margin):
+            obstacle, point, memory, retained, ax, ay, az, b, slack, margin = values
+            # World-frame display of a body-frame acceleration slice at the
+            # recorded yaw acceleration. This is not the complete 3D region.
+            row = {"obstacle": obstacle, "point": point, "memory": memory, "retained": retained,
+                   "a": [c * ax - s * ay, s * ax + c * ay],
+                   "b": b + az * footprint_record.solution_yaw_accel,
+                   "residual": finite(margin) if record.has_candidate else None,
+                   "relaxed": finite(margin + slack) if record.has_candidate else None,
+                   "slack": slack}
+            constraints.append(row)
+        for index, point in enumerate(points):
+            rows = [row for row in constraints if row["obstacle"] == index and row["residual"] is not None]
+            if rows:
+                worst = min(rows, key=lambda row: row["residual"])
+                point.update(residual=worst["residual"], relaxed=worst["relaxed"],
+                             slack=worst["slack"], footprint_point=worst["point"])
+            else:
+                point.update(residual=None, relaxed=None, slack=0)
     return {"time": stamp_seconds(record.stamp), "sequence": record.sequence, "scan_sequence": record.scan_sequence,
             "session": record.session, "dropped": dropped, "valid": record.input_valid,
             "robot": [record.robot_x, record.robot_y, record.yaw], "margin": record.margin,
             "candidates": list(zip(record.candidate_x, record.candidate_y)), "selected": points,
+            "formulation": formulation, "footprint": footprint, "constraints": constraints,
+            "footprint_counts": [getattr(footprint_record, "footprint_original_count", 0),
+                                 getattr(footprint_record, "footprint_retained_count", 0),
+                                 getattr(footprint_record, "footprint_solver_capacity", 0)],
+            "yaw_accel": getattr(footprint_record, "solution_yaw_accel", 0.0),
+            "footprint_construction_time": getattr(footprint_record, "footprint_construction_time", None) if formulation == "footprint" else None,
+            "footprint_pruning_time": getattr(footprint_record, "footprint_pruning_time", None) if formulation == "footprint" else None,
             "measured": [record.measured_vx, record.measured_vy], "policy": [record.policy_x, record.policy_y],
             "command": [record.command_x, record.command_y], "nominal": [record.nominal_x, record.nominal_y],
             "solution": [record.solution_x, record.solution_y] if record.has_candidate else None,
@@ -305,7 +347,8 @@ def cbf_timing_summary(frames):
     control = [f["control_time"] * 1000 if f["control_time"] is not None else None for f in frames]
     result = {"solve_ms": solve, "control_ms": control,
               "solve_summary": summary(solve), "control_summary": summary(control)}
-    for key in ("timer_lateness", "publish_duration", "callback_to_publish", "qp_update_time"):
+    for key in ("timer_lateness", "publish_duration", "callback_to_publish", "qp_update_time",
+                "footprint_construction_time", "footprint_pruning_time"):
         values = [f.get(key) * 1000 if f.get(key) is not None else None for f in frames]
         result[key + "_ms"] = values
         result[key + "_summary"] = summary(values)
@@ -1044,6 +1087,8 @@ These signals describe estimator consistency; absolute accuracy requires ground 
 <span><i style="background:#9a6adb"></i>Remembered cell</span>
 <span><i style="background:#e34ee4"></i>Selected memory constraint</span>
 <span><i style="background:#339fdb"></i>Memory represented by existing constraint</span>
+<span><i style="background:#ffd05b"></i>Footprint coverage</span>
+<span><i style="background:#ff6b6b"></i>Coverage plus clearance</span>
 </div><h3>QP solution and barrier constraints</h3><div id="cbf-constraints" class="cbf-plot"></div><h3>CBF timing</h3><p id="cbf-timing-summary"></p><p>OSQP solve time excludes QP updates. Controller work is measured before publication. Timer lateness is the excess interval since the previous callback, not absolute scheduled-deadline lateness. Publish timing ends when the ROS publish call returns, not when the command is received. Cycles without a solve are omitted from solve statistics.</p><div id="cbf-timing" class="cbf-timeline"></div><h3>CBF measurements over time</h3><div id="cbf-timeline" class="cbf-timeline"></div></main>
 <script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
 <script type="module" src="/cbf_robot.js"></script><script src="/app.js"></script></body></html>"""
@@ -1374,29 +1419,31 @@ async function cbfDraw(index, updateTime=true){
   if(updateTime)selectedTime=cbfInfo.times[index];
   const requestId=++cbfRequest; const f=await request('/api/cbf/'+index); if(requestId!==cbfRequest)return; const [x,y,yaw]=f.robot;
   window.dispatchEvent(new CustomEvent('cbf-pose', {detail:f}));
-  $('cbf-summary').textContent=`Cycle ${index+1}/${cbfInfo.count} · seq ${f.sequence} · scan ${f.scan_sequence} · ${f.status} · ${f.fallback} · dropped ${f.dropped} · sequence gaps ${cbfInfo.gaps.length}`;
+  $('cbf-summary').textContent=`Cycle ${index+1}/${cbfInfo.count} · ${f.formulation} · seq ${f.sequence} · scan ${f.scan_sequence} · ${f.status} · ${f.fallback} · dropped ${f.dropped} · sequence gaps ${cbfInfo.gaps.length}`+(f.formulation==='footprint'?` · constraints ${f.footprint_counts[1]}/${f.footprint_counts[0]} · capacity ${f.footprint_counts[2]} · yaw acceleration ${f.yaw_accel.toFixed(3)} rad/s²`:``);
   const memory=f.memory;
   $('cbf-memory-summary').textContent=memory?`Memory: ${memory.cells.length} cells (${(memory.cell_size*100).toFixed(0)} cm) · ${memory.cells.filter(p=>p.selected).length} additional · ${memory.cells.filter(p=>p.represented_by_existing).length} represented by existing points · cap hits ${memory.capacity_hits} · evicted ${memory.evictions} · cleared ${memory.cleared} · expired ${memory.expired} · out of range ${memory.out_of_range}`:'No memory trace for this cycle.';
   const timingText=(name,s)=>s.count?`${name}: n=${s.count}, mean ${s.mean.toFixed(3)}, p95 ${s.p95.toFixed(3)}, p99 ${s.p99.toFixed(3)}, max ${s.max.toFixed(3)} ms`:`${name}: no samples`;
-  $('cbf-timing-summary').textContent=[['Solve',cbfInfo.timing.solve_summary],['QP update',cbfInfo.timing.qp_update_time_summary],['Controller work',cbfInfo.timing.control_summary],['Timer lateness',cbfInfo.timing.timer_lateness_summary],['Callback to publish return',cbfInfo.timing.callback_to_publish_summary],['Publish call',cbfInfo.timing.publish_duration_summary]].map(([name,s])=>timingText(name,s)).join(' · ');
+  $('cbf-timing-summary').textContent=[['Solve',cbfInfo.timing.solve_summary],['QP update',cbfInfo.timing.qp_update_time_summary],['Footprint construction',cbfInfo.timing.footprint_construction_time_summary],['Footprint pruning',cbfInfo.timing.footprint_pruning_time_summary],['Controller work',cbfInfo.timing.control_summary],['Timer lateness',cbfInfo.timing.timer_lateness_summary],['Callback to publish return',cbfInfo.timing.callback_to_publish_summary],['Publish call',cbfInfo.timing.publish_duration_summary]].map(([name,s])=>timingText(name,s)).join(' · ');
   const c=Math.cos(yaw),s=Math.sin(yaw), arrow=(v,name,color,body)=>({x:[x,x+(body?c*v[0]-s*v[1]:v[0])],y:[y,y+(body?s*v[0]+c*v[1]:v[1])],mode:'lines+markers',name,line:{color,width:3}});
   const spatial=[{x:cbfInfo.path_x,y:cbfInfo.path_y,mode:'lines',name:'Recorded path',line:{color:'#6495ed'}},{x:f.candidates.map(p=>p[0]),y:f.candidates.map(p=>p[1]),mode:'markers',name:'Candidates',marker:{size:5,color:'#aaa'}},
-    {x:f.selected.map(p=>p.x),y:f.selected.map(p=>p.y),mode:'markers',name:'Selected',marker:{size:10,color:f.selected.map(p=>p.residual===null?0:p.residual),colorscale:'RdYlGn',showscale:true},text:f.selected.map(p=>`distance ${p.distance.toFixed(3)} m<br>residual ${p.residual}<br>with slack ${p.relaxed}<br>slack ${p.slack}`),hoverinfo:'text'},
+    {x:f.selected.map(p=>p.x),y:f.selected.map(p=>p.y),mode:'markers',name:'Selected',marker:{size:10,color:f.selected.map(p=>p.residual===null?0:p.residual),colorscale:'RdYlGn',showscale:true},text:f.selected.map(p=>`distance ${p.distance.toFixed(3)} m<br>minimum residual ${p.residual}<br>with slack ${p.relaxed}<br>slack ${p.slack}<br>footprint point ${p.footprint_point??'center'}`),hoverinfo:'text'},
     {...robotHeading(x,y,yaw),mode:'lines',fill:'toself',name:'Robot heading',line:{color:'#1156ab',width:2},fillcolor:'rgba(30,100,190,0.35)',hovertemplate:'Robot heading<extra></extra>'}, arrow(f.measured,'Measured velocity','blue',false),arrow(f.policy,'Policy velocity','orange',true),arrow(f.command,'Published command','green',true)];
   if(memory){for(const [label,filter,symbol,color] of [['Memory retained',p=>!p.selected&&!p.represented_by_existing,'square-open','#803b9b'],['Memory represented by existing point',p=>p.represented_by_existing,'diamond-open','#339fdb'],['Memory additional',p=>p.selected,'square','#d32fbc']]){const cells=memory.cells.filter(filter);spatial.push({x:cells.map(p=>p.x),y:cells.map(p=>p.y),mode:'markers',name:label,marker:{symbol,size:10,color},text:cells.map(p=>`age ${p.age.toFixed(2)} s<br>height ${p.z.toFixed(2)} m`),hoverinfo:'text'});}}
-  Plotly.react('cbf-spatial',spatial,{title:'Observed obstacles and velocities (cbf_world)',legend:{orientation:'h',x:0,y:-0.23},margin:{t:70,r:100,b:120},xaxis:{title:'x (m)',scaleanchor:'y'},yaxis:{title:'y (m)'},shapes:[{type:'circle',x0:x-f.margin,x1:x+f.margin,y0:y-f.margin,y1:y+f.margin,line:{color:'red',dash:'dash'}}]},{responsive:true});
-  const validSolution=f.solution&&f.solution.every(Number.isFinite)&&f.selected.every(p=>p.a[0]*f.solution[0]+p.a[1]*f.solution[1]+p.b>=-1e-9);
+  const shapes=f.formulation.startsWith('footprint')?f.footprint.map(p=>{const px=x+c*p.x-s*p.y,py=y+s*p.x+c*p.y,r=p.radius+f.margin;return {type:'circle',x0:px-r,x1:px+r,y0:py-r,y1:py+r,line:{color:'red',dash:'dash'}};}):[{type:'circle',x0:x-f.margin,x1:x+f.margin,y0:y-f.margin,y1:y+f.margin,line:{color:'red',dash:'dash'}}];
+  Plotly.react('cbf-spatial',spatial,{title:'Observed obstacles and velocities (cbf_world)',legend:{orientation:'h',x:0,y:-0.23},margin:{t:70,r:100,b:120},xaxis:{title:'x (m)',scaleanchor:'y'},yaxis:{title:'y (m)'},shapes},{responsive:true});
+  const rows=f.constraints||f.selected;
+  const validSolution=f.solution&&f.solution.every(Number.isFinite)&&rows.every(p=>p.a[0]*f.solution[0]+p.a[1]*f.solution[1]+p.b>=-1e-9);
   const center=validSolution&&f.solution.some(v=>Math.abs(v)>2)?f.solution:[0,0];
   const xmin=center[0]-2,xmax=center[0]+2,ymin=center[1]-2,ymax=center[1]+2;
   const xgrid=Array.from({length:61},(_,i)=>xmin+4*i/60), ygrid=Array.from({length:61},(_,i)=>ymin+4*i/60);
-  const feasible=ygrid.map(ay=>xgrid.map(ax=>f.selected.every(p=>p.a[0]*ax+p.a[1]*ay+p.b>=0)?1:0));
-  const curves=[{x:xgrid,y:ygrid,z:feasible,type:'heatmap',colorscale:[[0,'#ffe5e5'],[1,'#d9f5df']],showscale:false,hoverinfo:'skip',name:'Unrelaxed feasible region'}, ...f.selected.flatMap((p,i)=>{const endpoints=cbfBoundary(p,xmin,xmax,ymin,ymax);return endpoints?[{x:endpoints.map(v=>v[0]),y:endpoints.map(v=>v[1]),mode:'lines',name:'row '+i,showlegend:false,line:{color:p.residual!==null&&p.residual<0?'red':'#aaa'},text:`a=${p.a}, b=${p.b}`,hoverinfo:'text'}]:[];})];
+  const feasible=ygrid.map(ay=>xgrid.map(ax=>f.formulation==='footprint_missing'?null:rows.every(p=>p.a[0]*ax+p.a[1]*ay+p.b>=0)?1:0));
+  const curves=[{x:xgrid,y:ygrid,z:feasible,type:'heatmap',colorscale:[[0,'#ffe5e5'],[1,'#d9f5df']],showscale:false,hoverinfo:'skip',name:'Unrelaxed feasible region'}, ...rows.flatMap((p,i)=>{const endpoints=cbfBoundary(p,xmin,xmax,ymin,ymax);return endpoints?[{x:endpoints.map(v=>v[0]),y:endpoints.map(v=>v[1]),mode:'lines',name:'row '+i,showlegend:false,line:{color:p.residual!==null&&p.residual<0?'red':'#aaa'},text:`obstacle ${p.obstacle??i}, footprint ${p.point??'center'}, memory ${p.memory??false}, retained ${p.retained??true}<br>a=${p.a}, b=${p.b}<br>margin ${p.residual}, slack ${p.slack}`,hoverinfo:'text'}]:[];})];
   const outside=[];
   const addPoint=(p,name,color)=>{if(!p||!p.every(Number.isFinite))return;if(p[0]>=xmin&&p[0]<=xmax&&p[1]>=ymin&&p[1]<=ymax)curves.push({x:[p[0]],y:[p[1]],mode:'markers',name,marker:{color,size:10}});else outside.push(`${name}: (${p.map(v=>v.toFixed(2)).join(', ')})`);};
   addPoint(f.nominal,'Nominal acceleration','orange'); addPoint(f.solution,'QP solution','green');
-  Plotly.react('cbf-constraints',curves,{title:'Unrelaxed barrier region (world acceleration); acceleration bounds excluded',xaxis:{title:'ax (m/s²)',range:[xmin,xmax],scaleanchor:'y'},yaxis:{title:'ay (m/s²)',range:[ymin,ymax]},annotations:outside.length?[{text:'Outside displayed window: '+outside.join(' · '),xref:'paper',yref:'paper',x:0,y:1.04,showarrow:false,xanchor:'left'}]:[]},{responsive:true});
+  Plotly.react('cbf-constraints',curves,{title:f.formulation==='footprint_missing'?'Footprint trace missing: record /cbf/footprint_trace':f.formulation==='footprint'?'Unrelaxed translational slice at recorded yaw acceleration; bounds excluded':'Unrelaxed barrier region (world acceleration); acceleration bounds excluded',xaxis:{title:'ax (m/s²)',range:[xmin,xmax],scaleanchor:'y'},yaxis:{title:'ay (m/s²)',range:[ymin,ymax]},annotations:outside.length?[{text:'Outside displayed window: '+outside.join(' · '),xref:'paper',yref:'paper',x:0,y:1.04,showarrow:false,xanchor:'left'}]:[]},{responsive:true});
   Plotly.react('cbf-timeline',[{x:cbfInfo.times,y:cbfInfo.clearance,name:'Closest selected point (m)'},{x:cbfInfo.times,y:cbfInfo.residual,name:'Minimum residual'},{x:cbfInfo.times,y:cbfInfo.scan_age,name:'Scan age (s)'},{x:cbfInfo.times,y:cbfInfo.state_age,name:'State age (s)'},{x:cbfInfo.times,y:cbfInfo.policy_age,name:'Policy age (s)'}],{title:'Recorded CBF cycles',shapes:[{type:'line',x0:f.time,x1:f.time,y0:0,y1:1,yref:'paper',line:{color:'red'}}]},{responsive:true});
-  Plotly.react('cbf-timing',[['solve_ms','OSQP solve'],['qp_update_time_ms','QP update'],['control_ms','Controller work'],['timer_lateness_ms','Timer lateness'],['callback_to_publish_ms','Callback to publish return'],['publish_duration_ms','Publish call']].map(([key,name])=>({x:cbfInfo.times,y:cbfInfo.timing[key],name,mode:'lines'})),{xaxis:{title:'Time (s)'},yaxis:{title:'Time (ms)',rangemode:'tozero'},shapes:[{type:'line',x0:f.time,x1:f.time,y0:0,y1:1,yref:'paper',line:{color:'red'}}]},{responsive:true});
+  Plotly.react('cbf-timing',[['solve_ms','OSQP solve'],['qp_update_time_ms','QP update'],['footprint_construction_time_ms','Footprint construction'],['footprint_pruning_time_ms','Footprint pruning'],['control_ms','Controller work'],['timer_lateness_ms','Timer lateness'],['callback_to_publish_ms','Callback to publish return'],['publish_duration_ms','Publish call']].map(([key,name])=>({x:cbfInfo.times,y:cbfInfo.timing[key],name,mode:'lines'})),{xaxis:{title:'Time (s)'},yaxis:{title:'Time (ms)',rangemode:'tozero'},shapes:[{type:'line',x0:f.time,x1:f.time,y0:0,y1:1,yref:'paper',line:{color:'red'}}]},{responsive:true});
 }
 $('tab-cbf').addEventListener('click',async()=>{ $('series-panel').hidden=true;$('match-panel').hidden=true;$('cbf-panel').hidden=false;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.id==='tab-cbf'));try{if(!cbfInfo){cbfInfo=await request('/api/cbf');$('cbf-slider').max=cbfInfo.count-1}if(cbfInfo.count)await cbfDraw(selectedTime===null?Number($('cbf-slider').value):nearestTimeIndex(cbfInfo.times,selectedTime),selectedTime===null)}catch(e){$('cbf-summary').textContent='Error: '+e.message}});
 $('cbf-slider').addEventListener('input',e=>cbfDraw(Number(e.target.value)));
@@ -1509,12 +1556,13 @@ def load_viewer(args, bag, compare_bag=None, map_pcd=None, previous=None):
     cbf = read_cbf_trace(bag)
     cbf_timing = read_cbf_timing(bag) if cbf else {}
     cbf_memory = read_cbf_auxiliary(bag, "/cbf/memory_trace", "CbfMemoryTraceBatch") if cbf else {}
+    cbf_footprint = read_cbf_auxiliary(bag, "/cbf/footprint_trace", "CbfFootprintTraceBatch") if cbf else {}
     joint_states = read_joint_states(bag) if cbf else []
     if cbf:
         import yaml
         topics = yaml.safe_load((bag / "metadata.yaml").read_text())["rosbag2_bagfile_information"]["topics_with_message_count"]
         if not any(item["topic_metadata"]["name"] == args.diagnostics_topic for item in topics):
-            return {"bag": str(bag), "compare_bag": "", "map_pcd": "", "cbf": cbf, "cbf_timing": cbf_timing, "cbf_memory": cbf_memory, "cbf_only": True, "joint_states": joint_states}
+            return {"bag": str(bag), "compare_bag": "", "map_pcd": "", "cbf": cbf, "cbf_timing": cbf_timing, "cbf_memory": cbf_memory, "cbf_footprint": cbf_footprint, "cbf_only": True, "joint_states": joint_states}
     if previous and previous["bag"] == str(bag) and previous["map_pcd"] == (str(map_pcd) if map_pcd else ""):
         data = previous["data"]
     else:
@@ -1565,7 +1613,7 @@ def load_viewer(args, bag, compare_bag=None, map_pcd=None, previous=None):
     return {"bag": str(bag), "compare_bag": str(compare_bag) if compare_bag else "",
             "map_pcd": str(map_pcd) if map_pcd else "", "data": data,
             "overview": overview, "plots": plot_payloads, "comparison_paths": comparison_paths,
-            "match_replay_path": match_replay_path, "cbf": cbf, "cbf_timing": cbf_timing, "cbf_memory": cbf_memory, "cbf_only": False, "joint_states": joint_states}
+            "match_replay_path": match_replay_path, "cbf": cbf, "cbf_timing": cbf_timing, "cbf_memory": cbf_memory, "cbf_footprint": cbf_footprint, "cbf_only": False, "joint_states": joint_states}
 
 
 def browse_paths(raw_path, kind):
@@ -1652,7 +1700,7 @@ def serve_viewer(args):
                 elif current is None:
                     self.json_response({"error": "Load a baseline bag first"}, 409)
                 elif path == "/api/cbf":
-                    frames = [attach_cbf_timing(cbf_frame(*item), item[0], current.get("cbf_timing", {})) for item in current.get("cbf", [])]
+                    frames = [attach_cbf_timing(cbf_frame(*item, footprint_record=current.get("cbf_footprint", {}).get((item[0].sequence, item[0].stamp.sec, item[0].stamp.nanosec))), item[0], current.get("cbf_timing", {})) for item in current.get("cbf", [])]
                     self.json_response({"count": len(frames), "times": [f["time"] for f in frames],
                         "clearance": [min((p["distance"] for p in f["selected"]), default=None) for f in frames],
                         "residual": [min((p["residual"] for p in f["selected"] if p["residual"] is not None), default=None) for f in frames],
@@ -1665,7 +1713,7 @@ def serve_viewer(args):
                     if not 0 <= index < len(current.get("cbf", [])):
                         raise ValueError("CBF cycle out of range")
                     item = current["cbf"][index]
-                    frame = attach_cbf_timing(cbf_frame(*item), item[0], current.get("cbf_timing", {}))
+                    frame = attach_cbf_timing(cbf_frame(*item, footprint_record=current.get("cbf_footprint", {}).get((item[0].sequence, item[0].stamp.sec, item[0].stamp.nanosec))), item[0], current.get("cbf_timing", {}))
                     attach_cbf_memory(frame, item[0], current.get("cbf_memory", {}))
                     frame["joints"] = joint_state_at(current.get("joint_states", []), frame["time"])
                     self.json_response(frame)

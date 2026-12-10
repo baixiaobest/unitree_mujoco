@@ -1,5 +1,48 @@
 # World-frame CBF
 
+`cbf_formulation` in `config/cbf_control.yaml` selects `circle` (default) or
+the experimental `footprint` controller. Restart the launch after changing it.
+Footprint mode uses four configurable circles centered at `(±0.22, ±0.14)` m,
+with 0.27 m coverage radius each; `footprint_d_margin_m` is added to each radius.
+Configure 1–8 points using matching `footprint_x_m`, `footprint_y_m`, and
+`footprint_radius_m` arrays. Solver capacity is derived from the point count.
+Inspect `/cbf/debug_markers` in RViz and check leg coverage before hardware use.
+These initial circles can be conservative and are not a validated gait envelope.
+
+Footprint mode requires the C++ world-state node and a valid aligned angular
+velocity from `/estimated_velocity`; it rejects snapshots without a valid yaw
+rate. It jointly filters planar body-frame velocity derivatives and yaw
+acceleration, including the configured yaw command slew limit. The angular
+rate is the world-vertical component of the aligned angular velocity; treating
+it as heading rate is a planar approximation when the robot is tilted. The
+tracking time constant and relative objective weight are configurable with
+`footprint_yaw_tracking_tau_s` and `footprint_{x,y,yaw}_weight`. It skips the output
+deadzone for accepted solutions so it does not invalidate QP constraints.
+Fallback still holds the previous command briefly, then slews to a stop; neither
+the tracking model nor the fallback is a collision-free guarantee.
+
+Each obstacle/circle pair has a bounded slack; its penalty is normalized by
+the number of pairs before pruning. Diagnostics report original and retained
+constraint counts and workspace capacity. With `cbf_trace:=true`, record
+`/cbf/footprint_trace` along with `/cbf/solve_trace`; the analyzer
+shows footprint circles, per-pair margins and slack, and a translational QP
+slice at the recorded yaw acceleration. Validate performance and clearance in
+recorded replay and simulation before low-speed hardware trials.
+
+Circle QP settings retain their existing names (`d_margin_m`, `gamma1`,
+`gamma2`, `tracking_tau_s`, `slack_penalty`, `max_cbf_slack`, and
+`solver_time_limit_s`). Footprint mode uses the corresponding `footprint_`
+parameters. Obstacle selection, command limits, and the publish deadline are
+shared. The configured margins are 0.3 m for circle and 0.1 m for footprint.
+
+A preliminary laptop replay of a crowded-environment bag produced many
+infeasible or iteration-limited solves with these circles and zero slack. The
+replay approximated yaw commands and was not a hardware test. Tune using
+footprint traces and measured tracking response before enabling it on the robot.
+
+The snapshot definition and available trace messages have changed. Rebuild the messages
+and all dependent packages on every ROS host before running the updated nodes.
+
 The C++ launch can add short-lived rear obstacle memory with
 `cbf_obstacle_memory:=true` (disabled by default). Its defaults are 10 cm
 cells, 2 m radius, 3 s lifetime, and 100 cells; configure
@@ -20,7 +63,7 @@ to account for the unobserved extent of an occupied cell.
 The number of additional points can be lowered with `memory_max_constraints`
 under `cbf_control`.
 
-The static CBF optimizes **physical horizontal acceleration in `cbf_world`**.
+The circle CBF optimizes **physical horizontal acceleration in `cbf_world`**.
 Policy targets, component limits, and the locomotion command retain the robot's
 forward/lateral planar command-axis convention. The QP uses yaw rotation for
 those axes; this is not a derivative of rotating body-coordinate velocity.
@@ -309,7 +352,7 @@ Launch localization with `cbf_trace:=true` to enable per-cycle tracing (disabled
 Record a bag while testing:
 
 ```bash
-ros2 bag record -o cbf_debug /cbf/solve_trace /cbf/snapshot /joint_states /Odometry /tf /tf_static
+ros2 bag record -o cbf_debug /cbf/solve_trace /cbf/footprint_trace /cbf/timing_trace /cbf/snapshot /joint_states /Odometry /tf /tf_static
 ```
 
 Open the bag with ROS and the workspace sourced:

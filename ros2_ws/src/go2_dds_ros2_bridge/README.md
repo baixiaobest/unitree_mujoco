@@ -117,7 +117,7 @@ ros2 launch go2_dds_ros2_bridge fast_lio_localization.launch.py cbf_trace:=true
 ```
 
 ```bash
-ros2 bag record -o cbf_debug /cbf/solve_trace /cbf/timing_trace /cbf/memory_trace /cbf/snapshot /joint_states /Odometry /tf /tf_static
+ros2 bag record -o cbf_debug /cbf/solve_trace /cbf/footprint_trace /cbf/timing_trace /cbf/memory_trace /cbf/snapshot /joint_states /Odometry /tf /tf_static
 ```
 
 Stop recording with Ctrl+C. On the laptop, from the ROS workspace, copy and open

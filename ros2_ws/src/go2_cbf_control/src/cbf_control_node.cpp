@@ -30,6 +30,7 @@
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_control_snapshot.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_memory_snapshot.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_solve_trace_batch.hpp>
+#include <go2_dds_ros2_bridge_msgs/msg/cbf_footprint_trace_batch.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_timing_trace_batch.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_memory_trace_batch.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_dynamic_snapshot.hpp>
@@ -39,6 +40,7 @@
 #include "go2_cbf_control/cbf_math.hpp"
 
 #include "go2_cbf_control/cbf_qp.hpp"
+#include "go2_cbf_control/footprint_control.hpp"
 
 namespace {
 using namespace go2_cbf_control;
@@ -46,6 +48,33 @@ using namespace go2_cbf_control;
 class CbfControlNode final : public rclcpp::Node {
  public:
   CbfControlNode() : Node("cbf_control"), config_(read_config()), qp_(config_) {
+    formulation_ = config_.cbf_formulation;
+    if (formulation_ != "circle" && formulation_ != "footprint")
+      throw std::invalid_argument("cbf_formulation must be circle or footprint");
+    if (formulation_ == "footprint") {
+      const auto xs = declare_parameter<std::vector<double>>("footprint_x_m", {0.22, 0.22, -0.22, -0.22});
+      const auto ys = declare_parameter<std::vector<double>>("footprint_y_m", {0.14, -0.14, 0.14, -0.14});
+      const auto radii = declare_parameter<std::vector<double>>("footprint_radius_m", {0.27, 0.27, 0.27, 0.27});
+      if (xs.empty() || xs.size() > kMaxFootprintPoints || ys.size() != xs.size() || radii.size() != xs.size())
+        throw std::invalid_argument("footprint must contain 1–8 matching x, y and radius values");
+      footprint_.resize(xs.size());
+      for (std::size_t i = 0; i < xs.size(); ++i) {
+        if (!std::isfinite(xs[i]) || !std::isfinite(ys[i]) || !std::isfinite(radii[i]) || radii[i] <= 0)
+          throw std::invalid_argument("invalid footprint point");
+        footprint_[i] = {xs[i], ys[i], radii[i]};
+      }
+      footprint_yaw_tau_ = declare_parameter<double>("footprint_yaw_tracking_tau_s", 0.30);
+      const double x_weight = declare_parameter<double>("footprint_x_weight", 1.0);
+      const double y_weight = declare_parameter<double>("footprint_y_weight", 1.0);
+      const double yaw_weight = declare_parameter<double>("footprint_yaw_weight", 1.0);
+      if (!std::isfinite(footprint_yaw_tau_) || footprint_yaw_tau_ <= 0 ||
+          !std::isfinite(x_weight) || x_weight <= 0 || !std::isfinite(y_weight) || y_weight <= 0 ||
+          !std::isfinite(yaw_weight) || yaw_weight <= 0)
+        throw std::invalid_argument("footprint tracking time and weights must be positive");
+      footprint_qp_ = std::make_unique<FootprintSolverPool>(config_.max_cbf_slack,
+        config_.solver_time_limit_s, std::array<double, 3>{x_weight, y_weight, yaw_weight},
+        static_cast<int>(kMaxTotalPoints * footprint_.size()));
+    }
     memory_enabled_ = declare_parameter<bool>("obstacle_memory_enabled", false);
     if (memory_enabled_) {
       memory_max_constraints_ = declare_parameter("memory_max_constraints", kMaxMemoryPoints);
@@ -57,6 +86,11 @@ class CbfControlNode final : public rclcpp::Node {
     trace_enabled_ = declare_parameter<bool>("trace_enabled", false);
     if (trace_enabled_) {
       trace_buffer_ = std::make_unique<TraceBuffer>();
+      if (formulation_ == "footprint") {
+        footprint_trace_buffer_ = std::make_unique<FootprintTraceBuffer>();
+        footprint_trace_pub_ = create_publisher<go2_dds_ros2_bridge_msgs::msg::CbfFootprintTraceBatch>(
+          "/cbf/footprint_trace", rclcpp::QoS(10).best_effort());
+      }
       if (memory_enabled_) memory_trace_buffer_ = std::make_unique<MemoryTraceBuffer>();
       trace_pub_ = create_publisher<go2_dds_ros2_bridge_msgs::msg::CbfSolveTraceBatch>(
         "/cbf/solve_trace", rclcpp::QoS(10).best_effort());
@@ -169,6 +203,17 @@ class CbfControlNode final : public rclcpp::Node {
   struct MemoryTraceBuffer {
     std::array<MemoryTraceRecord, TraceBuffer::capacity> records{};
   };
+  struct FootprintTraceRecord {
+    std::array<FootprintBarrier, kMaxFootprintConstraints> barriers{};
+    std::array<double, kMaxFootprintConstraints> slack{};
+    std::array<bool, kMaxFootprintConstraints> retained{};
+    std::array<double, 3> u{};
+    int original_count{}, retained_count{}, capacity{}, original_obstacles{};
+    double yaw_rate{}, construction_time{}, pruning_time{};
+  };
+  struct FootprintTraceBuffer {
+    std::array<FootprintTraceRecord, TraceBuffer::capacity> records{};
+  };
   void trace_worker() {
     using Batch = go2_dds_ros2_bridge_msgs::msg::CbfSolveTraceBatch;
     while (!trace_stop_.load(std::memory_order_relaxed)) {
@@ -179,6 +224,8 @@ class CbfControlNode final : public rclcpp::Node {
       timing_batch.header = batch.header;
       go2_dds_ros2_bridge_msgs::msg::CbfMemoryTraceBatch memory_batch;
       memory_batch.header = batch.header;
+      go2_dds_ros2_bridge_msgs::msg::CbfFootprintTraceBatch footprint_batch;
+      footprint_batch.header = batch.header;
       auto & buffer = *trace_buffer_;
       size_t read = buffer.read.load(std::memory_order_relaxed);
       const size_t end = buffer.write.load(std::memory_order_acquire);
@@ -186,7 +233,9 @@ class CbfControlNode final : public rclcpp::Node {
         const auto & item = buffer.records[read % TraceBuffer::capacity];
         go2_dds_ros2_bridge_msgs::msg::CbfSolveTrace out;
         out.stamp = item.stamp; out.sequence = item.sequence; out.scan_sequence = item.scan_sequence;
-        out.session = item.session; out.status = item.status; out.fallback_reason = item.fallback;
+        out.session = item.session;
+        out.status = formulation_ == "footprint" ? std::string("footprint:") + item.status : item.status;
+        out.fallback_reason = item.fallback;
         out.input_valid = item.input_valid; out.has_candidate = item.has_candidate; out.solved = item.solved;
         out.robot_x = item.robot_x; out.robot_y = item.robot_y; out.yaw = item.yaw;
         out.measured_vx = item.vx; out.measured_vy = item.vy; out.policy_x = item.policy_x; out.policy_y = item.policy_y;
@@ -207,6 +256,36 @@ class CbfControlNode final : public rclcpp::Node {
           out.row_b.push_back(dynamic_barrier_offset(rx, ry, item.vx, item.vy, point.velocity_x, point.velocity_y,
                                                    config_.gamma1, config_.gamma2, item.margin + point.margin_adjustment));
           out.slack.push_back(item.slack[i]);
+        }
+        if (footprint_trace_buffer_) {
+          const auto & fp = footprint_trace_buffer_->records[read % TraceBuffer::capacity];
+          go2_dds_ros2_bridge_msgs::msg::CbfFootprintTrace footprint_out;
+          footprint_out.stamp = item.stamp; footprint_out.sequence = item.sequence;
+          footprint_out.formulation = "footprint";
+          footprint_out.measured_yaw_rate = fp.yaw_rate;
+          footprint_out.solution_yaw_accel = fp.u[2];
+          footprint_out.footprint_original_count = fp.original_count;
+          footprint_out.footprint_retained_count = fp.retained_count;
+          footprint_out.footprint_solver_capacity = fp.capacity;
+          footprint_out.footprint_construction_time = fp.construction_time;
+          footprint_out.footprint_pruning_time = fp.pruning_time;
+          for (const auto & point : footprint_) {
+            footprint_out.footprint_x.push_back(point.x); footprint_out.footprint_y.push_back(point.y);
+            footprint_out.footprint_radius.push_back(point.radius);
+          }
+          for (int i = 0; i < fp.original_count; ++i) {
+            const auto & barrier = fp.barriers[i];
+            footprint_out.footprint_obstacle_index.push_back(i / footprint_.size());
+            footprint_out.footprint_point_index.push_back(i % footprint_.size());
+            footprint_out.footprint_obstacle_memory.push_back(i / footprint_.size() >= fp.original_obstacles);
+            footprint_out.footprint_retained.push_back(fp.retained[i]);
+            footprint_out.footprint_a_x.push_back(barrier.a[0]); footprint_out.footprint_a_y.push_back(barrier.a[1]);
+            footprint_out.footprint_a_yaw.push_back(barrier.a[2]); footprint_out.footprint_b.push_back(barrier.b);
+            footprint_out.footprint_slack.push_back(fp.slack[i]);
+            footprint_out.footprint_margin.push_back(barrier.b + barrier.a[0]*fp.u[0] +
+              barrier.a[1]*fp.u[1] + barrier.a[2]*fp.u[2]);
+          }
+          footprint_batch.records.push_back(std::move(footprint_out));
         }
         batch.records.push_back(std::move(out));
         go2_dds_ros2_bridge_msgs::msg::CbfTimingTrace timing;
@@ -240,6 +319,7 @@ class CbfControlNode final : public rclcpp::Node {
         trace_pub_->publish(batch);
         timing_pub_->publish(timing_batch);
         if (memory_trace_pub_) memory_trace_pub_->publish(memory_batch);
+        if (footprint_trace_pub_) footprint_trace_pub_->publish(footprint_batch);
       }
     }
   }
@@ -251,6 +331,9 @@ class CbfControlNode final : public rclcpp::Node {
     config.scan_topic = declare_parameter<std::string>("scan_topic", "/cbf/snapshot");
     config.cmd_topic = declare_parameter<std::string>("cmd_topic", "/cmd_vel");
     config.cbf_mode = declare_parameter<std::string>("cbf_mode", "static");
+    config.cbf_formulation = declare_parameter<std::string>("cbf_formulation", "circle");
+    if (config.cbf_formulation != "circle" && config.cbf_formulation != "footprint")
+      throw std::runtime_error("cbf_formulation must be circle or footprint.");
     if (config.cbf_mode != "static" && config.cbf_mode != "dynamic") {
       throw std::runtime_error("cbf_mode must be static or dynamic.");
     }
@@ -282,6 +365,20 @@ class CbfControlNode final : public rclcpp::Node {
     config.max_lidar_points = declare_parameter<int>("max_lidar_points", 64);
     config.slack_penalty = declare_parameter<double>("slack_penalty", 1000.0);
     config.max_cbf_slack = declare_parameter<double>("max_cbf_slack", 0.05);
+    const double footprint_margin = declare_parameter<double>("footprint_d_margin_m", 0.1);
+    const double footprint_gamma1 = declare_parameter<double>("footprint_gamma1", 2.0);
+    const double footprint_gamma2 = declare_parameter<double>("footprint_gamma2", 2.0);
+    const double footprint_tau = declare_parameter<double>("footprint_tracking_tau_s", 0.30);
+    const double footprint_penalty = declare_parameter<double>("footprint_slack_penalty", 1000.0);
+    const double footprint_max_slack = declare_parameter<double>("footprint_max_cbf_slack", 0.0);
+    const double footprint_time_limit = declare_parameter<double>("footprint_solver_time_limit_s", 0.010);
+    if (config.cbf_formulation == "footprint") {
+      config.d_margin_m = footprint_margin;
+      config.gamma1 = footprint_gamma1; config.gamma2 = footprint_gamma2;
+      config.tracking_tau_s = footprint_tau;
+      config.slack_penalty = footprint_penalty; config.max_cbf_slack = footprint_max_slack;
+      config.solver_time_limit_s = footprint_time_limit;
+    }
     config.bad_solve_grace_s = declare_parameter<double>("bad_solve_grace_s", 0.25);
     config.fallback_linear_decel_mps2 = declare_parameter<double>("fallback_linear_decel_mps2", 0.5);
     config.fallback_yaw_decel_radps2 = declare_parameter<double>("fallback_yaw_decel_radps2", 1.0);
@@ -582,13 +679,17 @@ class CbfControlNode final : public rclcpp::Node {
     int static_candidate_count = 0;
     SolverResult result;
     bool qp_called = false;
+    std::optional<FootprintControlOutput> footprint_output;
     double nominal_x = 0.0, nominal_y = 0.0, margin = config_.d_margin_m;
     double policy_target_x = filtered_policy_x_, policy_target_y = filtered_policy_y_;
     double measured_x = 0.0, measured_y = 0.0, command_x = 0.0, command_y = 0.0, command_wz = 0.0;
     if (healthy) {
       measured_x = cy * scan->velocity_xy_mps[0] + sy * scan->velocity_xy_mps[1];
       measured_y = -sy * scan->velocity_xy_mps[0] + cy * scan->velocity_xy_mps[1];
-      if (!std::isfinite(measured_x) || !std::isfinite(measured_y) ||
+      if (formulation_ == "footprint" && (!scan->yaw_rate_valid || !std::isfinite(scan->yaw_rate_radps))) {
+        healthy = false;
+        fallback_reason = "yaw_rate_unavailable";
+      } else if (!std::isfinite(measured_x) || !std::isfinite(measured_y) ||
           !std::isfinite(policy->twist.linear.x) || !std::isfinite(policy->twist.linear.y) ||
           !std::isfinite(policy->twist.angular.z)) {
         healthy = false;
@@ -627,7 +728,41 @@ class CbfControlNode final : public rclcpp::Node {
       const double lower_y = std::max(-config_.accel_limit_y, (-config_.velocity_limit_y - measured_y) / zoh);
       const double upper_x = std::min(config_.accel_limit_x, (config_.velocity_limit_x - measured_x) / zoh);
       const double upper_y = std::min(config_.accel_limit_y, (config_.velocity_limit_y - measured_y) / zoh);
-      if (lower_x > upper_x || lower_y > upper_y) {
+      if (formulation_ == "footprint") {
+        FootprintControlInput input;
+        input.step_s = step_s; input.yaw = yaw; input.yaw_rate = scan->yaw_rate_radps;
+        input.previous_yaw_command = last_command_wz_;
+        input.measured_x = measured_x; input.measured_y = measured_y;
+        input.target_x = policy_target_x; input.target_y = policy_target_y;
+        input.target_yaw = policy->twist.angular.z;
+        input.margin = margin; input.yaw_tracking_tau = footprint_yaw_tau_;
+        input.obstacles = &selected; input.obstacle_count = selected_count;
+        input.footprint = &footprint_; input.trace_enabled = trace_enabled_;
+        footprint_output = run_footprint_control(*footprint_qp_, config_, input);
+        const auto & fp = footprint_output->solver;
+        nominal_x = footprint_output->nominal[0]; nominal_y = footprint_output->nominal[1];
+        qp_called = fp.called;
+        healthy = fp.accepted;
+        result.status_text = fp.reason;
+        result.has_candidate = healthy;
+        result.solved = healthy && (!fp.called || fp.status == OSQP_SOLVED || fp.status == OSQP_SOLVED_INACCURATE);
+        result.status = fp.status;
+        result.timed_out_or_iter_limit = fp.called &&
+          (fp.status == OSQP_TIME_LIMIT_REACHED || fp.status == OSQP_MAX_ITER_REACHED);
+        result.update_ok = healthy;
+        result.iterations = fp.iterations;
+        result.solve_time_s = fp.solve_time; result.update_time_s = fp.update_time;
+        result.max_slack = fp.max_slack; result.max_constraint_violation = fp.max_violation;
+        result.original_constraints = fp.original_count; result.retained_constraints = fp.retained_count;
+        result.workspace_capacity = fp.capacity;
+        if (!healthy) fallback_reason = fp.reason;
+        else {
+          command_x = footprint_output->command[0]; command_y = footprint_output->command[1];
+          command_wz = footprint_output->command[2];
+          result.u_x = cy * fp.u[0] - sy * fp.u[1];
+          result.u_y = sy * fp.u[0] + cy * fp.u[1];
+        }
+      } else if (lower_x > upper_x || lower_y > upper_y) {
         healthy = false;
         fallback_reason = "empty_command_envelope";
       } else if (selected_count == 0) {
@@ -664,9 +799,11 @@ class CbfControlNode final : public rclcpp::Node {
       // The planar CBF-QP does not constrain yaw.  Shape yaw here at the
       // control rate so a new policy target cannot cause either an excessive
       // yaw rate or an abrupt angular-command step at /cmd_vel.
-      command_wz = go2_cbf_control::limited_yaw_command(
-        policy->twist.angular.z, yaw_governor_state_wz_, config_.max_yaw_rate_radps,
-        config_.max_yaw_accel_radps2, step_s);
+      if (formulation_ == "circle") {
+        command_wz = go2_cbf_control::limited_yaw_command(
+          policy->twist.angular.z, yaw_governor_state_wz_, config_.max_yaw_rate_radps,
+          config_.max_yaw_accel_radps2, step_s);
+      }
     }
     const double elapsed_s = std::chrono::duration<double>(Clock::now() - start).count();
     if (elapsed_s > config_.publish_deadline_s) {
@@ -715,8 +852,10 @@ class CbfControlNode final : public rclcpp::Node {
     if (!holding_last_valid_command) yaw_governor_state_wz_ = command_wz;
     // Apply once to the completed CBF/fallback command. The published command,
     // remembered command, and diagnostics must all agree.
-    go2_cbf_control::apply_velocity_deadzone(
-      command_x, command_y, command_wz, config_.planar_deadzone_mps, config_.yaw_deadzone_radps);
+    if (formulation_ == "circle" || !healthy) {
+      go2_cbf_control::apply_velocity_deadzone(
+        command_x, command_y, command_wz, config_.planar_deadzone_mps, config_.yaw_deadzone_radps);
+    }
     const auto publish_start = Clock::now();
     publish_command(command_x, command_y, command_wz);
     const auto publish_end = Clock::now();
@@ -757,6 +896,23 @@ class CbfControlNode final : public rclcpp::Node {
         item.candidate_count = candidate_count; item.selected_count = selected_count;
         std::copy_n(candidates.begin(), candidate_count, item.candidates.begin());
         std::copy_n(selected.begin(), selected_count, item.selected.begin()); item.slack = result.slack;
+        if (footprint_trace_buffer_) {
+          footprint_trace_buffer_->records[write % TraceBuffer::capacity].original_count = 0;
+        }
+        if (footprint_trace_buffer_ && footprint_output) {
+          auto & fp = footprint_trace_buffer_->records[write % TraceBuffer::capacity];
+          fp.original_count = footprint_output->solver.original_count;
+          fp.retained_count = footprint_output->solver.retained_count;
+          fp.capacity = footprint_output->solver.capacity;
+          fp.original_obstacles = original_selected_count;
+          fp.yaw_rate = scan ? scan->yaw_rate_radps : 0.0;
+          fp.construction_time = footprint_output->construction_time;
+          fp.pruning_time = footprint_output->solver.pruning_time;
+          fp.u = footprint_output->solver.u;
+          fp.slack = footprint_output->solver.slack;
+          fp.retained = footprint_output->solver.retained;
+          std::copy_n(footprint_output->barriers.begin(), fp.original_count, fp.barriers.begin());
+        }
         if (memory_enabled_) {
           auto & memory_item = memory_trace_buffer_->records[write % TraceBuffer::capacity];
           memory_item.memory_count = 0;
@@ -768,9 +924,12 @@ class CbfControlNode final : public rclcpp::Node {
               memory->x.size() == memory->observed_at.size()) {
             memory_item.memory_count = memory->x.size();
             memory_item.memory_cell_size = memory->cell_size_m;
+            const bool constraints_evaluated = qp_called ||
+              (footprint_output && footprint_output->solver.original_count > 0);
             for (std::size_t i = 0; i < memory_item.memory_count; ++i) {
               memory_item.memory_cells[i] = {memory->x[i], memory->y[i], memory->z[i], memory->observed_at[i],
-                                            qp_called && (*selected_memory)[i], qp_called && (*represented_memory)[i]};
+                                            constraints_evaluated && (*selected_memory)[i],
+                                            constraints_evaluated && (*represented_memory)[i]};
             }
             memory_item.memory_capacity_hits = memory->capacity_hits; memory_item.memory_evictions = memory->evictions;
             memory_item.memory_cleared = memory->cleared; memory_item.memory_expired = memory->expired;
@@ -897,8 +1056,10 @@ class CbfControlNode final : public rclcpp::Node {
     markers.markers.push_back(velocity_marker(4, "slewed_policy", copy.filtered_policy_x, copy.filtered_policy_y,
       0.7F, 0.3F, 1.0F));
     markers.markers.push_back(velocity_marker(2, "nominal",
-      copy.measured_x + copy.nominal_x / (copy.in_goal_region ? config_.goal_region_kp : config_.kp_x),
-      copy.measured_y + copy.nominal_y / (copy.in_goal_region ? config_.goal_region_kp : config_.kp_y),
+      formulation_ == "footprint" ? copy.filtered_policy_x :
+        copy.measured_x + copy.nominal_x / (copy.in_goal_region ? config_.goal_region_kp : config_.kp_x),
+      formulation_ == "footprint" ? copy.filtered_policy_y :
+        copy.measured_y + copy.nominal_y / (copy.in_goal_region ? config_.goal_region_kp : config_.kp_y),
       1.0F, 1.0F, 0.0F));
     const bool degraded = copy.fallback || copy.holding_last_valid_command;
     const char * command_label = copy.fallback ? "controlled_stop" :
@@ -913,6 +1074,29 @@ class CbfControlNode final : public rclcpp::Node {
       marker.points[0].x = copy.robot_x; marker.points[0].y = copy.robot_y;
       marker.points[1].x = copy.robot_x + std::cos(copy.yaw)*vx - std::sin(copy.yaw)*vy;
       marker.points[1].y = copy.robot_y + std::sin(copy.yaw)*vx + std::cos(copy.yaw)*vy;
+    }
+    if (formulation_ == "footprint") {
+      for (std::size_t i = 0; i < footprint_.size(); ++i) {
+        const auto & point = footprint_[i];
+        visualization_msgs::msg::Marker circle;
+        circle.header.frame_id = "cbf_world"; circle.header.stamp = copy.evaluation_stamp;
+        circle.ns = "cbf_footprint"; circle.id = static_cast<int>(i);
+        circle.type = visualization_msgs::msg::Marker::LINE_STRIP;
+        circle.action = visualization_msgs::msg::Marker::ADD;
+        circle.pose.orientation.w = 1.0; circle.scale.x = 0.015;
+        circle.color.r = 1.0F; circle.color.g = 0.35F; circle.color.a = 0.9F;
+        circle.lifetime = rclcpp::Duration::from_seconds(0.25);
+        const double cx = copy.robot_x + std::cos(copy.yaw)*point.x - std::sin(copy.yaw)*point.y;
+        const double cy = copy.robot_y + std::sin(copy.yaw)*point.x + std::cos(copy.yaw)*point.y;
+        for (int j = 0; j <= 48; ++j) {
+          const double angle = 2.0 * M_PI * j / 48.0;
+          geometry_msgs::msg::Point p;
+          p.x = cx + (point.radius + copy.margin)*std::cos(angle);
+          p.y = cy + (point.radius + copy.margin)*std::sin(angle);
+          circle.points.push_back(p);
+        }
+        markers.markers.push_back(std::move(circle));
+      }
     }
     if (copy.dynamic_active) {
       for (int index = 0; index < kFrontScanBins; ++index) {
@@ -973,6 +1157,12 @@ class CbfControlNode final : public rclcpp::Node {
       diagnostic_msgs::msg::KeyValue item; item.key = key; item.value = value; status.values.push_back(item);
     };
     add_text("solver_status", copy.result.status_text.c_str()); add_text("fallback_reason", copy.fallback_reason);
+    add_text("cbf_formulation", formulation_.c_str());
+    if (formulation_ == "footprint") {
+      add("footprint_original_constraints", copy.result.original_constraints);
+      add("footprint_retained_constraints", copy.result.retained_constraints);
+      add("footprint_workspace_capacity", copy.result.workspace_capacity);
+    }
     add_text("cbf_mode", config_.cbf_mode.c_str());
     add_text("dynamic_reason", copy.dynamic_reason.c_str());
     add("dynamic_active", copy.dynamic_active ? 1.0 : 0.0);
@@ -999,7 +1189,8 @@ class CbfControlNode final : public rclcpp::Node {
     add("evaluation_time_s", rclcpp::Time(copy.evaluation_stamp).seconds());
     add_text("world_session", copy.session.c_str());
     add_text("alignment_reason", copy.alignment_reason.c_str());
-    add_text("constraint_check_scope", "QP_candidate_before_deadzone_and_fallback");
+    add_text("constraint_check_scope", formulation_ == "footprint" ?
+      "QP_candidate_before_fallback" : "QP_candidate_before_deadzone_and_fallback");
     add("max_slack", copy.result.max_slack); add("candidate_count", static_cast<double>(copy.candidate_count));
     add("front_candidate_count", static_cast<double>(copy.front_candidate_count));
     add("static_candidate_count", static_cast<double>(copy.static_candidate_count));
@@ -1037,17 +1228,23 @@ class CbfControlNode final : public rclcpp::Node {
   bool trace_enabled_{};
   std::unique_ptr<TraceBuffer> trace_buffer_;
   std::unique_ptr<MemoryTraceBuffer> memory_trace_buffer_;
+  std::unique_ptr<FootprintTraceBuffer> footprint_trace_buffer_;
   std::atomic<bool> trace_stop_{false};
   std::thread trace_thread_;
   uint64_t trace_sequence_{};
   rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfSolveTraceBatch>::SharedPtr trace_pub_;
   rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfTimingTraceBatch>::SharedPtr timing_pub_;
   rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfMemoryTraceBatch>::SharedPtr memory_trace_pub_;
+  rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfFootprintTraceBatch>::SharedPtr footprint_trace_pub_;
   std::string active_session_;
   bool rear_quota_{};
   bool memory_enabled_{};
   int memory_max_constraints_{kMaxMemoryPoints};
   Config config_;
+  std::string formulation_;
+  std::vector<FootprintPoint> footprint_;
+  double footprint_yaw_tau_{};
+  std::unique_ptr<FootprintSolverPool> footprint_qp_;
   CbfQp qp_;
   std::unique_ptr<MemoryCbfQp> memory_qp_;
   rclcpp::CallbackGroup::SharedPtr io_group_, control_group_, debug_group_;

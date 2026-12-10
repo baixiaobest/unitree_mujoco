@@ -14,6 +14,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/LearnedMotion.msg"
   "msg/CbfSolveTrace.msg"
   "msg/CbfSolveTraceBatch.msg"
+  "msg/CbfFootprintTrace.msg"
+  "msg/CbfFootprintTraceBatch.msg"
   "msg/CbfTimingTrace.msg"
   "msg/CbfTimingTraceBatch.msg"
   "msg/CbfScan.msg"

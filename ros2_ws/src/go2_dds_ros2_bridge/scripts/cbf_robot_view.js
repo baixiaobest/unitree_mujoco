@@ -74,6 +74,23 @@ async function initialize() {
   const obstacles = new THREE.Group();
   obstacles.rotation.x = -Math.PI / 2;
   scene.add(obstacles);
+  // Draw the body-fixed coverage and safety circles on the world ground.
+  const footprintFrame = new THREE.Group(), footprintYaw = new THREE.Group();
+  footprintFrame.rotation.x = -Math.PI / 2;
+  footprintFrame.add(footprintYaw); scene.add(footprintFrame);
+  const ringPoints = Array.from({length: 65}, (_, index) => {
+    const angle = index * 2 * Math.PI / 64;
+    return new THREE.Vector3(Math.cos(angle), Math.sin(angle), 0);
+  });
+  const ringGeometry = new THREE.BufferGeometry().setFromPoints(ringPoints);
+  const coverageMaterial = new THREE.LineBasicMaterial({color: 0xffd05b});
+  const safetyMaterial = new THREE.LineBasicMaterial({color: 0xff6b6b});
+  const footprintRings = Array.from({length: 8}, () => {
+    const coverage = new THREE.Line(ringGeometry, coverageMaterial);
+    const safety = new THREE.Line(ringGeometry, safetyMaterial);
+    footprintYaw.add(coverage, safety);
+    return {coverage, safety};
+  });
   const boxGeometry = new THREE.BoxGeometry(0.06, 0.06, 0.18);
   const candidateMaterial = new THREE.MeshStandardMaterial({color: 0x94a3b8});
   const selectedMaterial = new THREE.MeshStandardMaterial({color: 0xff9f43});
@@ -118,6 +135,17 @@ async function initialize() {
   new ResizeObserver(resize).observe(container);
   const bounds = new THREE.Box3();
   updatePose = frame => {
+    footprintYaw.rotation.z = Number.isFinite(frame.robot?.[2]) ? frame.robot[2] : 0;
+    footprintRings.forEach(({coverage, safety}, index) => {
+      const point = frame.formulation === 'footprint' ? frame.footprint?.[index] : null;
+      const visible = point && [point.x, point.y, point.radius, frame.margin].every(Number.isFinite);
+      coverage.visible = safety.visible = Boolean(visible);
+      if (!visible) return;
+      coverage.position.set(point.x, point.y, 0.012);
+      safety.position.set(point.x, point.y, 0.013);
+      coverage.scale.setScalar(point.radius);
+      safety.scale.setScalar(point.radius + frame.margin);
+    });
     if (frame.robot && Number.isFinite(frame.robot[0]) && Number.isFinite(frame.robot[1])) {
       grid.position.x = -((frame.robot[0] % gridSpacing) + gridSpacing) % gridSpacing;
       // ROS +y maps to Three.js -z under the frame rotation below.

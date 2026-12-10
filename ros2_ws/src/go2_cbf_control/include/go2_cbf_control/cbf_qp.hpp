@@ -39,6 +39,7 @@ struct Config {
   std::string scan_topic;
   std::string cmd_topic;
   std::string cbf_mode;
+  std::string cbf_formulation;
   double control_hz{};
   double solver_time_limit_s{};
   double publish_deadline_s{};
@@ -99,6 +100,7 @@ struct SolverResult {
   double max_constraint_violation{};
   std::array<double, kMaxTotalPoints> slack{};
   double update_time_s{};
+  int original_constraints{}, retained_constraints{}, workspace_capacity{};
   std::string status_text{"not_run"};
 };
 

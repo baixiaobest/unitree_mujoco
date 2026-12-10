@@ -36,6 +36,35 @@ def test_missing_candidate_is_not_evaluated():
     assert frame['selected'][0]['relaxed'] is None
 
 
+def test_footprint_trace_uses_all_pair_margins_and_yaw_slice():
+    trace = record()
+    trace.formulation = 'footprint'
+    trace.yaw = 0.0
+    trace.solution_yaw_accel = 0.5
+    trace.footprint_x, trace.footprint_y, trace.footprint_radius = [0.2, -0.2], [0.1, -0.1], [0.27, 0.27]
+    trace.footprint_obstacle_index, trace.footprint_point_index = [0, 0], [0, 1]
+    trace.footprint_obstacle_memory = [False, False]
+    trace.footprint_retained = [True, False]
+    trace.footprint_a_x, trace.footprint_a_y, trace.footprint_a_yaw = [-2., -1.], [0., 1.], [2., -1.]
+    trace.footprint_b, trace.footprint_slack, trace.footprint_margin = [1., 2.], [0.1, 0.0], [-0.4, 1.0]
+    trace.footprint_original_count, trace.footprint_retained_count, trace.footprint_solver_capacity = 2, 1, 8
+    frame = viewer.cbf_frame(trace, 0, trace)
+    assert len(frame['footprint']) == len(frame['constraints']) == 2
+    assert frame['constraints'][0]['b'] == 2.0
+    assert frame['selected'][0]['footprint_point'] == 0
+    assert frame['selected'][0]['residual'] == -0.4
+    assert frame['footprint_counts'] == [2, 1, 8]
+
+
+def test_missing_footprint_auxiliary_never_displays_circle_constraints():
+    trace = record()
+    trace.status = 'footprint:solved'
+    frame = viewer.cbf_frame(trace, 0)
+    assert frame['formulation'] == 'footprint_missing'
+    assert frame['constraints'] == []
+    assert frame['selected'][0]['residual'] is None
+
+
 def test_timing_summary_excludes_missing_solves_and_uses_milliseconds():
     frames = [{'solve_time': 0.001, 'control_time': 0.002},
               {'solve_time': 0.003, 'control_time': 0.004},
@@ -104,6 +133,32 @@ def test_memory_trace_roundtrips_through_rosbag(tmp_path):
     frame = viewer.attach_cbf_memory(viewer.cbf_frame(*records[0]), records[0][0], memories)
     assert frame['memory']['cells'][0]['selected']
     assert frame['memory']['cell_size'] == .1
+
+
+def test_footprint_trace_roundtrips_as_optional_auxiliary(tmp_path):
+    import pytest
+    rosbag2_py = pytest.importorskip('rosbag2_py')
+    from rclpy.serialization import serialize_message
+    from go2_dds_ros2_bridge_msgs.msg import CbfFootprintTrace, CbfFootprintTraceBatch
+
+    bag = tmp_path / 'footprint_bag'
+    writer = rosbag2_py.SequentialWriter()
+    writer.open(rosbag2_py.StorageOptions(uri=str(bag), storage_id='sqlite3'),
+                rosbag2_py.ConverterOptions(input_serialization_format='cdr', output_serialization_format='cdr'))
+    writer.create_topic(rosbag2_py.TopicMetadata(
+        name='/cbf/footprint_trace', type='go2_dds_ros2_bridge_msgs/msg/CbfFootprintTraceBatch',
+        serialization_format='cdr'))
+    trace = CbfFootprintTrace()
+    trace.sequence = 7; trace.stamp.sec = 12; trace.stamp.nanosec = 100
+    trace.formulation = 'footprint'; trace.footprint_x = [0.22]; trace.footprint_y = [0.14]
+    trace.footprint_radius = [0.27]
+    batch = CbfFootprintTraceBatch(); batch.records = [trace]
+    writer.write('/cbf/footprint_trace', serialize_message(batch), 12_000_000_100)
+    del writer
+    data = viewer.read_cbf_auxiliary(bag, '/cbf/footprint_trace', 'CbfFootprintTraceBatch')
+    frame = viewer.cbf_frame(record(), 0, data[(7, 12, 100)])
+    assert frame['formulation'] == 'footprint'
+    assert frame['footprint'] == [{'x': 0.22, 'y': 0.14, 'radius': 0.27}]
 
 
 def test_joint_replay_selects_latest_past_sample_and_rejects_stale():

@@ -7,6 +7,14 @@ cbf_control:
     cmd_topic: /cmd_vel
     # Switch with this single setting and restart the CBF launch.
     cbf_mode: static  # static or dynamic
+    cbf_formulation: circle  # circle or experimental footprint
+    footprint_x_m: [0.22, 0.22, -0.22, -0.22]
+    footprint_y_m: [0.14, -0.14, 0.14, -0.14]
+    footprint_radius_m: [0.27, 0.27, 0.27, 0.27]
+    footprint_yaw_tracking_tau_s: 0.30
+    footprint_x_weight: 1.0
+    footprint_y_weight: 1.0
+    footprint_yaw_weight: 1.0
 
     # Control rate, solver deadline, and maximum accepted input ages.
     # A scan combines two 65-ms rolling clouds; scan_timeout_s measures from
@@ -19,7 +27,7 @@ cbf_control:
     max_interpolation_gap_s: 0.10
     scan_timeout_s: 0.50
 
-    # Obstacle geometry. d_margin_m is the center-to-obstacle clearance to
+    # Shared obstacle selection. d_margin_m is the circle-mode clearance to
     # tune first; d_cbf_active_m is the range at which obstacles enter the CBF.
     # The fixed-size solver requires max_lidar_points to remain 64.
     d_margin_m: 0.3
@@ -36,6 +44,15 @@ cbf_control:
     slack_penalty: 1000.0
     max_cbf_slack: 0.0
 
+    # Footprint QP settings; body/command limits and selection are shared.
+    footprint_d_margin_m: 0.1
+    footprint_gamma1: 2.0
+    footprint_gamma2: 2.0
+    footprint_tracking_tau_s: 0.30
+    footprint_slack_penalty: 1000.0
+    footprint_max_cbf_slack: 0.0
+    footprint_solver_time_limit_s: 0.010
+
     # Nominal planar tracking and command/acceleration limits.
     kp_x: 3.0
     kp_y: 3.0
@@ -50,7 +67,7 @@ cbf_control:
     enable_navigation_slew: false
     a_nav: 2.0  # m/s^2
 
-    # Yaw is independent of the planar CBF. Dead zones apply at CBF output.
+    # Circle mode shapes yaw separately; footprint mode optimizes yaw.
     max_yaw_rate_radps: 2.0
     max_yaw_accel_radps2: 3.0
     planar_deadzone_mps: 0.1

@@ -30,6 +30,8 @@ struct PoseSample {
 struct VelocitySample {
   int64_t stamp_ns{};
   Eigen::Vector3d velocity{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d angular_velocity{Eigen::Vector3d::Zero()};
+  bool angular_velocity_valid{true};
 };
 
 struct Bracket {
@@ -43,6 +45,8 @@ struct AlignedState {
   Eigen::Vector3d position{Eigen::Vector3d::Zero()};
   double yaw{};
   Eigen::Vector3d velocity{Eigen::Vector3d::Zero()};
+  double yaw_rate{};
+  bool yaw_rate_valid{};
   double gap_s{};
 };
 
@@ -167,6 +171,7 @@ inline bool aligned_state(
     return false;
   }
   std::array<Eigen::Vector3d, 2> world_velocities;
+  std::array<Eigen::Vector3d, 2> world_angular_velocities;
   const std::size_t samples[2] = {velocity_bracket.left, velocity_bracket.right};
   for (std::size_t index = 0; index < 2; ++index) {
     const VelocitySample & sample = velocities[samples[index]];
@@ -178,6 +183,7 @@ inline bool aligned_state(
     }
     gap_s = std::max(gap_s, sample_gap_s);
     world_velocities[index] = world_rotation * sample_rotation * sample.velocity;
+    world_angular_velocities[index] = world_rotation * sample_rotation * sample.angular_velocity;
   }
   const Eigen::Vector3d velocity =
     (1.0 - velocity_bracket.fraction) * world_velocities[0] + velocity_bracket.fraction * world_velocities[1];
@@ -186,6 +192,10 @@ inline bool aligned_state(
   out.position = world_rotation * position + world_translation + rotation * body_base_offset;
   out.yaw = std::atan2(rotation(1, 0), rotation(0, 0));
   out.velocity = velocity;
+  out.yaw_rate = ((1.0 - velocity_bracket.fraction) * world_angular_velocities[0] +
+    velocity_bracket.fraction * world_angular_velocities[1]).z();
+  out.yaw_rate_valid = velocities[velocity_bracket.left].angular_velocity_valid &&
+    velocities[velocity_bracket.right].angular_velocity_valid && std::isfinite(out.yaw_rate);
   out.gap_s = std::max(gap_s,
     static_cast<double>(velocities[velocity_bracket.right].stamp_ns -
       velocities[velocity_bracket.left].stamp_ns) * 1e-9);
