@@ -518,7 +518,7 @@ def generate_launch_description(mode: str = "odometry") -> LaunchDescription:
             ),
             DeclareLaunchArgument(
                 "cbf_formulation", default_value="",
-                description="Override CBF formulation: circle or footprint; empty uses cbf_config.",
+                description="CBF formulation: circle or footprint; empty uses the configuration or controller default.",
             ),
             DeclareLaunchArgument(
                 "cbf_obstacle_memory", default_value="false",

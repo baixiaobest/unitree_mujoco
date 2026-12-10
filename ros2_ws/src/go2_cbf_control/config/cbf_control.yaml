@@ -7,7 +7,6 @@ cbf_control:
     cmd_topic: /cmd_vel
     # Switch with this single setting and restart the CBF launch.
     cbf_mode: static  # static or dynamic
-    cbf_formulation: circle  # circle or experimental footprint
     footprint_x_m: [0.22, 0.22, -0.22, -0.22]
     footprint_y_m: [0.14, -0.14, 0.14, -0.14]
     footprint_radius_m: [0.27, 0.27, 0.27, 0.27]

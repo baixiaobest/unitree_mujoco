@@ -1,7 +1,7 @@
 # World-frame CBF
 
-`cbf_formulation` in `config/cbf_control.yaml` selects `circle` (default) or
-the experimental `footprint` controller. Restart the launch after changing it.
+The controller defaults to `circle`. Select the experimental footprint controller
+with the launch argument `cbf_formulation:=footprint`.
 Footprint mode uses four configurable circles centered at `(±0.22, ±0.14)` m,
 with 0.27 m coverage radius each; `footprint_d_margin_m` is added to each radius.
 Configure 1–8 points using matching `footprint_x_m`, `footprint_y_m`, and
