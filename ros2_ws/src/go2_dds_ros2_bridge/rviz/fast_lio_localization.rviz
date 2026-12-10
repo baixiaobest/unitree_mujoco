@@ -8,6 +8,7 @@ Panels:
         - /Status1
         - /TF1/Frames1
         - /Odometry1/Shape1
+        - /CBF Selected Points1
         - /CBF Selected Points1/Topic1
         - /CBF Memory1
         - /CBF Memory1/Topic1
@@ -544,8 +545,8 @@ Visualization Manager:
       Axis: Z
       Channel Name: intensity
       Class: rviz_default_plugins/PointCloud2
-      Color: 255; 255; 255
-      Color Transformer: RGB8
+      Color: 26; 50; 220
+      Color Transformer: FlatColor
       Decay Time: 0
       Enabled: true
       Invert Rainbow: false
@@ -680,7 +681,7 @@ Visualization Manager:
       Axis: Z
       Channel Name: intensity
       Class: rviz_default_plugins/PointCloud2
-      Color: 229; 165; 10
+      Color: 255; 255; 255
       Color Transformer: FlatColor
       Decay Time: 0
       Enabled: true
@@ -854,25 +855,25 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 5.294381141662598
+      Distance: 7.889011383056641
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: 0.4707024395465851
-        Y: -0.02608456462621689
-        Z: -0.0774238258600235
+        X: 1.6514053344726562
+        Y: 1.0472118854522705
+        Z: 0.6210814118385315
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.3147960901260376
+      Pitch: 1.3747966289520264
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 3.5663070678710938
+      Yaw: 4.691336631774902
     Saved: ~
 Window Geometry:
   Displays:
@@ -890,5 +891,5 @@ Window Geometry:
   Views:
     collapsed: false
   Width: 1561
-  X: 325
-  Y: 58
+  X: 352
+  Y: 51
