@@ -25,6 +25,8 @@ cbf_control:
     d_margin_m: 0.3
     d_cbf_active_m: 8.0
     max_lidar_points: 64
+    # Additional remembered cells; the memory-enabled workspace supports up to 16.
+    memory_max_constraints: 16
 
     # CBF dynamics and QP slack. max_cbf_slack is a barrier residual bound,
     # not a distance in metres.
@@ -67,6 +69,11 @@ cbf_velocity_predictor:
 # This node aligns measured state before the independent CBF control timer.
 cbf_world_state:
   ros__parameters:
+    memory_resolution_m: 0.1
+    memory_radius_m: 2.0
+    memory_timeout_s: 3.0
+    memory_capacity: 100
+    memory_clear_scans: 3
     max_state_age_s: 0.20
     max_interpolation_gap_s: 0.10
     scan_timeout_s: 0.50

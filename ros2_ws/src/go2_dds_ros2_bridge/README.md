@@ -117,7 +117,7 @@ ros2 launch go2_dds_ros2_bridge fast_lio_localization.launch.py cbf_trace:=true
 ```
 
 ```bash
-ros2 bag record -o cbf_debug /cbf/solve_trace /cbf/timing_trace /cbf/snapshot /joint_states /Odometry /tf /tf_static
+ros2 bag record -o cbf_debug /cbf/solve_trace /cbf/timing_trace /cbf/memory_trace /cbf/snapshot /joint_states /Odometry /tf /tf_static
 ```
 
 Stop recording with Ctrl+C. On the laptop, from the ROS workspace, copy and open
@@ -134,6 +134,13 @@ python3 src/go2_dds_ros2_bridge/scripts/analyze_fast_lio_bag.py cbf_debug
 Select **CBF replay** to inspect each solve and its constraint residuals. Build
 and source the workspace on the laptop so the trace message type is available.
 Tracing is disabled by default; omit `cbf_trace:=true` for normal operation.
+
+To include short-lived rear obstacle memory, launch with
+`cbf_obstacle_memory:=true`. The default is disabled. CBF replay shows
+retained and selected memory cells when `/cbf/memory_trace` was recorded.
+Memory uses recent physical LiDAR returns and expires after 3 seconds by
+default; it does not replace the prior map. Up to 16 memory constraints are
+added beyond the existing 64 slots.
 
 Localization includes mapped obstacles behind the LiDAR origin in CBF by default when `cbf:=true`.
 Pass `cbf_map_obstacles:=false` to disable them. RViz's

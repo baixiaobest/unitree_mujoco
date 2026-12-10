@@ -61,6 +61,51 @@ def test_optional_timing_matches_sequence_and_exact_stamp():
     assert missing['timer_lateness'] is None
 
 
+def test_memory_trace_is_matched_per_cycle_and_labels_selection():
+    trace = record()
+    memory = SimpleNamespace(cell_size_m=0.1, x=[1., 2.], y=[0., 1.], z=[0.2, 0.4],
+                             observed_at=[11., 12.], selected=[False, True], represented_by_existing=[True, False],
+                             capacity_hits=3, evictions=2, cleared=1, expired=4, out_of_range=5)
+    frame = viewer.attach_cbf_memory(viewer.cbf_frame(trace, 0), trace, {(7, 12, 100): memory})
+    assert len(frame['memory']['cells']) == 2
+    assert frame['memory']['cells'][1]['selected']
+    assert abs(frame['memory']['cells'][0]['age'] - 1.0000001) < 1e-7
+    assert frame['memory']['evictions'] == 2
+    assert viewer.attach_cbf_memory(viewer.cbf_frame(trace, 0), trace, {})['memory'] is None
+
+
+def test_memory_trace_roundtrips_through_rosbag(tmp_path):
+    import pytest
+    rosbag2_py = pytest.importorskip('rosbag2_py')
+    from rclpy.serialization import serialize_message
+    from go2_dds_ros2_bridge_msgs.msg import CbfSolveTrace, CbfSolveTraceBatch, CbfMemoryTrace, CbfMemoryTraceBatch
+
+    bag = tmp_path / 'memory_bag'
+    writer = rosbag2_py.SequentialWriter()
+    writer.open(rosbag2_py.StorageOptions(uri=str(bag), storage_id='sqlite3'),
+                rosbag2_py.ConverterOptions(input_serialization_format='cdr', output_serialization_format='cdr'))
+    for topic, kind in [('/cbf/solve_trace', 'CbfSolveTraceBatch'), ('/cbf/memory_trace', 'CbfMemoryTraceBatch')]:
+        writer.create_topic(rosbag2_py.TopicMetadata(name=topic, type='go2_dds_ros2_bridge_msgs/msg/' + kind,
+                                                     serialization_format='cdr'))
+    solve, memory = CbfSolveTrace(), CbfMemoryTrace()
+    solve.sequence = memory.sequence = 17
+    solve.stamp.sec = memory.stamp.sec = 12
+    solve.stamp.nanosec = memory.stamp.nanosec = 100
+    memory.cell_size_m = .1
+    memory.x, memory.y, memory.z, memory.observed_at = [1.], [2.], [.2], [11.]
+    memory.selected, memory.represented_by_existing = [True], [False]
+    solve_batch, memory_batch = CbfSolveTraceBatch(), CbfMemoryTraceBatch()
+    solve_batch.records, memory_batch.records = [solve], [memory]
+    writer.write('/cbf/solve_trace', serialize_message(solve_batch), 12_000_000_100)
+    writer.write('/cbf/memory_trace', serialize_message(memory_batch), 12_000_000_100)
+    del writer
+    records = viewer.read_cbf_trace(bag)
+    memories = viewer.read_cbf_auxiliary(bag, '/cbf/memory_trace', 'CbfMemoryTraceBatch')
+    frame = viewer.attach_cbf_memory(viewer.cbf_frame(*records[0]), records[0][0], memories)
+    assert frame['memory']['cells'][0]['selected']
+    assert frame['memory']['cell_size'] == .1
+
+
 def test_joint_replay_selects_latest_past_sample_and_rejects_stale():
     samples = [(1.0, {'FR_hip_joint': 0.1}), (1.1, {'FR_hip_joint': 0.2})]
     assert viewer.joint_state_at(samples, 0.9)['positions'] == {}

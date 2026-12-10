@@ -1,5 +1,23 @@
 # World-frame CBF
 
+The C++ launch can add short-lived rear obstacle memory with
+`cbf_obstacle_memory:=true` (disabled by default). Its defaults are 10 cm
+cells, 2 m radius, 3 s lifetime, 100 cells, and three free scans; configure
+these under `cbf_world_state` in `config/cbf_control.yaml`. Up to 16 remembered rear
+points are added to the existing 64 QP points. Actual deskewed LiDAR returns
+provide free-space evidence; three scans must agree before clearing. Record
+`/cbf/memory_trace` with `cbf_trace:=true` to inspect memory in CBF replay.
+For live RViz visualization, add a **Marker** display for `/cbf/debug_memory`
+with best-effort QoS. Orange squares show stored cells in `cbf_world` at 10 Hz;
+the topic is available when obstacle memory is enabled.
+Remembered constraints inflate the configured clearance by one cell diagonal
+to account for the unobserved extent of an occupied cell.
+Clearing requires evidence at every retained 3D support, including distinct
+positions at the same height. Cells with more supports than the bounded
+record can hold remain until expiry or radius removal.
+The number of additional points can be lowered with `memory_max_constraints`
+under `cbf_control`.
+
 The static CBF optimizes **physical horizontal acceleration in `cbf_world`**.
 Policy targets, component limits, and the locomotion command retain the robot's
 forward/lateral planar command-axis convention. The QP uses yaw rotation for

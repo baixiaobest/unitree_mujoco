@@ -16,9 +16,12 @@ from geometry_msgs.msg import TransformStamped, TwistStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import PointCloud2, PointField
 from diagnostic_msgs.msg import DiagnosticArray
+from visualization_msgs.msg import Marker
 from std_srvs.srv import Trigger
-from tf2_ros import StaticTransformBroadcaster
-from go2_dds_ros2_bridge_msgs.msg import CbfScan3D, CbfControlSnapshot
+from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
+from go2_dds_ros2_bridge_msgs.msg import (CbfScan3D, CbfControlSnapshot, CbfRayScan, CbfMemorySnapshot,
+                                         CbfMemoryTraceBatch, CbfSolveTraceBatch)
+from rclpy.qos import qos_profile_sensor_data
 from go2_dds_ros2_bridge.cbf_world import pose_at
 from ament_index_python.packages import get_package_prefix
 
@@ -35,6 +38,10 @@ def controller_executable():
     if executable:
         return executable
     return str(Path(get_package_prefix("go2_cbf_control")) / "lib/go2_cbf_control/cbf_control")
+
+
+def temporal_executable():
+    return str(Path(get_package_prefix("go2_dds_ros2_bridge")) / "lib/go2_dds_ros2_bridge/temporal_lidar_cpp")
 
 
 def stamp_ns(stamp):
@@ -67,6 +74,342 @@ class Process:
             self.process.kill()
             self.process.wait(timeout=5)
         self.log.close()
+
+
+def test_cpp_memory_observation_survives_passing_and_reaches_qp_trace(tmp_path):
+    assert int(os.environ.get("ROS_DOMAIN_ID", "0")) != 0, "Use an isolated ROS domain"
+    rclpy.init()
+    harness = Node("cbf_memory_pipeline_test")
+    world = Process(world_executable(), {"obstacle_memory_enabled": True}, {}, tmp_path / "memory_world.log")
+    controller = Process(controller_executable(), {"obstacle_memory_enabled": True, "trace_enabled": True},
+                         {"/cmd_vel": "/cbf/test_command"}, tmp_path / "memory_controller.log")
+    try:
+        broadcaster = StaticTransformBroadcaster(harness)
+        broadcaster.sendTransform(static_transforms(harness))
+        pose_pub = harness.create_publisher(Odometry, "/Odometry", 10)
+        velocity_pub = harness.create_publisher(TwistStamped, "/estimated_velocity", 10)
+        ray_pub = harness.create_publisher(CbfRayScan, "/cbf/scan_rays", qos_profile_sensor_data)
+        policy_pub = harness.create_publisher(TwistStamped, "/policy_vel", 10)
+        snapshots, traces, markers = [], [], []
+        harness.create_subscription(CbfMemorySnapshot, "/cbf/memory_snapshot", snapshots.append, qos_profile_sensor_data)
+        harness.create_subscription(CbfMemoryTraceBatch, "/cbf/memory_trace", traces.append, qos_profile_sensor_data)
+        harness.create_subscription(Marker, "/cbf/debug_memory", markers.append, qos_profile_sensor_data)
+        start = time.monotonic()
+        sequence = 0
+        last_scan = 0.
+        while time.monotonic() - start < 4.0:
+            elapsed = time.monotonic() - start
+            now = harness.get_clock().now().nanoseconds
+            stamp = Time(nanoseconds=now - 20_000_000).to_msg()
+            x = 0.0 if elapsed < 1.8 else 1.2
+            odom = Odometry()
+            odom.header.frame_id, odom.child_frame_id, odom.header.stamp = "camera_init", "body", stamp
+            odom.pose.pose.position.x = x
+            odom.pose.pose.orientation.w = 1.
+            pose_pub.publish(odom)
+            velocity = TwistStamped()
+            velocity.header.frame_id, velocity.header.stamp = "base_link", stamp
+            velocity_pub.publish(velocity)
+            policy = TwistStamped()
+            policy.header.frame_id = "base_link"
+            policy.header.stamp = Time(nanoseconds=now).to_msg()
+            policy.twist.linear.x = 0.1
+            policy_pub.publish(policy)
+            if elapsed - last_scan > 0.12:
+                msg = CbfRayScan()
+                msg.capture_fov_deg = 180.0
+                msg.scan.header = velocity.header
+                msg.scan.scan_start = Time(nanoseconds=now - 50_000_000).to_msg()
+                msg.scan.sequence = sequence
+                sequence += 1
+                if x == 0.0:
+                    # One physical return agrees with an accepted front-bin hit.
+                    msg.scan.hits[64] = 1
+                    msg.scan.points_xyz_m[192:195] = [0.5, 0.0, 0.2]
+                    msg.origins_xyz = [0.0, 0.0, 0.3]
+                    msg.endpoints_xyz = [0.5, 0.0, 0.2]
+                ray_pub.publish(msg)
+                last_scan = elapsed
+            rclpy.spin_once(harness, timeout_sec=0.01)
+            assert world.process.poll() is None, world.log_text()
+            assert controller.process.poll() is None, controller.log_text()
+        assert any(msg.state.valid and msg.x for msg in snapshots), world.log_text()
+        occupied = [marker for marker in markers if marker.points]
+        assert occupied, world.log_text()
+        assert all(marker.header.frame_id == "cbf_world" and marker.type == Marker.CUBE_LIST for marker in occupied)
+        assert abs(occupied[0].scale.x - 0.1) < 1e-6
+        assert len(markers) >= 10
+        records = [record for batch in traces for record in batch.records]
+        assert any(any(record.selected) for record in records), controller.log_text()
+        assert any(len(record.x) > 0 for record in records)
+    finally:
+        controller.close()
+        world.close()
+        harness.destroy_node()
+        rclpy.shutdown()
+
+
+def test_cpp_memory_is_cleared_by_three_physical_ray_scans(tmp_path):
+    assert int(os.environ.get("ROS_DOMAIN_ID", "0")) != 0, "Use an isolated ROS domain"
+    rclpy.init()
+    harness = Node("cbf_memory_clearing_test")
+    world = Process(world_executable(), {"obstacle_memory_enabled": True}, {}, tmp_path / "clear_world.log")
+    try:
+        broadcaster = StaticTransformBroadcaster(harness)
+        broadcaster.sendTransform(static_transforms(harness))
+        pose_pub = harness.create_publisher(Odometry, "/Odometry", 10)
+        velocity_pub = harness.create_publisher(TwistStamped, "/estimated_velocity", 10)
+        ray_pub = harness.create_publisher(CbfRayScan, "/cbf/scan_rays", qos_profile_sensor_data)
+        snapshots = []
+        harness.create_subscription(CbfMemorySnapshot, "/cbf/memory_snapshot", snapshots.append, qos_profile_sensor_data)
+        start = time.monotonic()
+        sequence, last_scan = 0, 0.
+        while time.monotonic() - start < 3.5:
+            elapsed = time.monotonic() - start
+            now = harness.get_clock().now().nanoseconds
+            stamp = Time(nanoseconds=now - 20_000_000).to_msg()
+            odom = Odometry()
+            odom.header.frame_id, odom.child_frame_id, odom.header.stamp = "camera_init", "body", stamp
+            odom.pose.pose.orientation.w = 1.
+            pose_pub.publish(odom)
+            velocity = TwistStamped()
+            velocity.header.frame_id, velocity.header.stamp = "base_link", stamp
+            velocity_pub.publish(velocity)
+            if elapsed - last_scan > 0.12:
+                msg = CbfRayScan()
+                msg.capture_fov_deg = 180.0
+                msg.scan.header = velocity.header
+                msg.scan.scan_start = Time(nanoseconds=now - 50_000_000).to_msg()
+                msg.scan.sequence = sequence
+                sequence += 1
+                msg.origins_xyz = [0.0, 0.0, 0.3]
+                if elapsed < 1.7:
+                    msg.scan.hits[64] = 1
+                    msg.scan.points_xyz_m[192:195] = [0.5, 0.0, 0.2]
+                    msg.endpoints_xyz = [0.5, 0.0, 0.2]
+                else:
+                    msg.endpoints_xyz = [2.0, 0.0, -0.1]
+                ray_pub.publish(msg)
+                last_scan = elapsed
+            rclpy.spin_once(harness, timeout_sec=0.01)
+            assert world.process.poll() is None, world.log_text()
+        assert any(msg.state.valid and msg.x for msg in snapshots), world.log_text()
+        assert any(msg.state.valid and not msg.x and msg.cleared >= 1 for msg in snapshots), world.log_text()
+    finally:
+        world.close()
+        harness.destroy_node()
+        rclpy.shutdown()
+
+
+@pytest.mark.parametrize('limit', [1, 16])
+def test_cpp_controller_adds_memory_to_all_64_existing_points(tmp_path, limit):
+    assert int(os.environ.get("ROS_DOMAIN_ID", "0")) != 0, "Use an isolated ROS domain"
+    rclpy.init()
+    harness = Node("cbf_memory_capacity_test")
+    controller = Process(controller_executable(), {"obstacle_memory_enabled": True, "trace_enabled": True,
+                                                   "memory_max_constraints": limit},
+                         {"/cmd_vel": "/cbf/test_command"}, tmp_path / "capacity_controller.log")
+    try:
+        policy_pub = harness.create_publisher(TwistStamped, "/policy_vel", 10)
+        memory_pub = harness.create_publisher(CbfMemorySnapshot, "/cbf/memory_snapshot", qos_profile_sensor_data)
+        solves, memories = [], []
+        harness.create_subscription(CbfSolveTraceBatch, "/cbf/solve_trace", solves.append, qos_profile_sensor_data)
+        harness.create_subscription(CbfMemoryTraceBatch, "/cbf/memory_trace", memories.append, qos_profile_sensor_data)
+        start = time.monotonic()
+        # The 16-point case runs through a complete 256-record ring wrap.
+        duration = 6.5 if limit == 16 else 2.0
+        while time.monotonic() - start < duration:
+            now = harness.get_clock().now().nanoseconds
+            stamp = Time(nanoseconds=now - 10_000_000).to_msg()
+            msg = CbfMemorySnapshot()
+            msg.max_age_s = 3.0
+            msg.cell_size_m = 0.1
+            state = msg.state
+            state.valid = True
+            state.session_id = state.scan.session_id = 'test-session'
+            state.header.frame_id = state.scan.header.frame_id = 'cbf_world'
+            state.header.stamp = state.scan.header.stamp = stamp
+            state.scan.scan_start = Time(nanoseconds=now - 50_000_000).to_msg()
+            for i in range(64):
+                angle = -1.3 + 2.6 * i / 63
+                state.scan.hits[i] = 1
+                state.scan.points_xy_m[2*i:2*i+2] = [1.5 * math.cos(angle), 1.5 * math.sin(angle)]
+            for i in range(16):
+                angle = math.pi / 2 + math.pi * (i + .5) / 16
+                msg.x.append(1.5 * math.cos(angle))
+                msg.y.append(1.5 * math.sin(angle))
+                msg.z.append(.2)
+                msg.observed_at.append((now - 20_000_000) * 1e-9)
+            memory_pub.publish(msg)
+            policy = TwistStamped()
+            policy.header.frame_id = 'base_link'
+            policy.header.stamp = Time(nanoseconds=now).to_msg()
+            policy_pub.publish(policy)
+            rclpy.spin_once(harness, timeout_sec=0.01)
+            assert controller.process.poll() is None, controller.log_text()
+        solve_records = [record for batch in solves for record in batch.records]
+        memory_records = [record for batch in memories for record in batch.records]
+        by_cycle = {(r.sequence, r.stamp.sec, r.stamp.nanosec): r for r in memory_records}
+        pairs = [(record, by_cycle.get((record.sequence, record.stamp.sec, record.stamp.nanosec)))
+                 for record in solve_records]
+        assert any(len(solve.selected_x) == 64 + limit and memory is not None and sum(memory.selected) == limit
+                   and len(memory.x) == 16 and memory.cell_size_m == 0.1
+                   for solve, memory in pairs), controller.log_text()
+        if limit == 16:
+            assert any(solve.sequence >= 256 and len(solve.selected_x) == 80 and memory is not None and
+                       sum(memory.selected) == 16 for solve, memory in pairs), controller.log_text()
+    finally:
+        controller.close()
+        harness.destroy_node()
+        rclpy.shutdown()
+
+
+def test_trace_runs_without_memory_trace_when_memory_is_disabled(tmp_path):
+    assert int(os.environ.get("ROS_DOMAIN_ID", "0")) != 0, "Use an isolated ROS domain"
+    rclpy.init()
+    harness = Node("cbf_trace_without_memory_test")
+    controller = Process(controller_executable(), {"obstacle_memory_enabled": False, "trace_enabled": True},
+                         {"/cmd_vel": "/cbf/test_command"}, tmp_path / "trace_controller.log")
+    try:
+        solves = []
+        harness.create_subscription(CbfSolveTraceBatch, "/cbf/solve_trace", solves.append, qos_profile_sensor_data)
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline and not any(batch.records for batch in solves):
+            rclpy.spin_once(harness, timeout_sec=.02)
+            assert controller.process.poll() is None, controller.log_text()
+        assert any(batch.records for batch in solves), controller.log_text()
+        assert not harness.get_publishers_info_by_topic('/cbf/memory_trace')
+    finally:
+        controller.close()
+        harness.destroy_node()
+        rclpy.shutdown()
+
+
+def test_memory_cell_duplicate_inflates_existing_static_constraint(tmp_path):
+    assert int(os.environ.get("ROS_DOMAIN_ID", "0")) != 0, "Use an isolated ROS domain"
+    rclpy.init()
+    harness = Node("cbf_memory_duplicate_test")
+    controller = Process(controller_executable(), {"obstacle_memory_enabled": True, "trace_enabled": True},
+                         {"/cmd_vel": "/cbf/test_command"}, tmp_path / "duplicate_controller.log")
+    try:
+        policy_pub = harness.create_publisher(TwistStamped, "/policy_vel", 10)
+        memory_pub = harness.create_publisher(CbfMemorySnapshot, "/cbf/memory_snapshot", qos_profile_sensor_data)
+        solves, memories = [], []
+        harness.create_subscription(CbfSolveTraceBatch, "/cbf/solve_trace", solves.append, qos_profile_sensor_data)
+        harness.create_subscription(CbfMemoryTraceBatch, "/cbf/memory_trace", memories.append, qos_profile_sensor_data)
+        start = time.monotonic()
+        while time.monotonic() - start < 2.0:
+            now = harness.get_clock().now().nanoseconds
+            stamp = Time(nanoseconds=now - 10_000_000).to_msg()
+            msg = CbfMemorySnapshot()
+            msg.max_age_s, msg.cell_size_m = 3.0, .1
+            state = msg.state
+            state.valid = True
+            state.session_id = state.scan.session_id = 'duplicate-session'
+            state.header.frame_id = state.scan.header.frame_id = 'cbf_world'
+            state.header.stamp = state.scan.header.stamp = stamp
+            state.scan.scan_start = Time(nanoseconds=now - 50_000_000).to_msg()
+            state.scan.static_hits[0] = 1
+            state.scan.static_points_xy_m[0:2] = [-1.02, .02]
+            msg.x, msg.y, msg.z = [-1.03], [.03], [.2]
+            msg.observed_at = [(now - 20_000_000) * 1e-9]
+            memory_pub.publish(msg)
+            policy = TwistStamped()
+            policy.header.frame_id = 'base_link'
+            policy.header.stamp = Time(nanoseconds=now).to_msg()
+            policy_pub.publish(policy)
+            rclpy.spin_once(harness, timeout_sec=.01)
+            assert controller.process.poll() is None, controller.log_text()
+        memory_records = [record for batch in memories for record in batch.records]
+        solve_records = {(r.sequence, r.stamp.sec, r.stamp.nanosec): r for batch in solves for r in batch.records}
+        matching = [(r, solve_records.get((r.sequence, r.stamp.sec, r.stamp.nanosec))) for r in memory_records]
+        covered = [(memory, solve) for memory, solve in matching
+                   if list(memory.represented_by_existing) == [True] and list(memory.selected) == [False] and
+                   solve is not None and len(solve.selected_x) == 1]
+        assert covered, controller.log_text()
+        solve = covered[-1][1]
+        expected_b = solve.gamma1 * solve.gamma2 * (1.02**2 + .02**2 - (solve.margin + math.sqrt(2)*.1)**2)
+        assert solve.row_b[0] == pytest.approx(expected_b, abs=1e-6)
+    finally:
+        controller.close()
+        harness.destroy_node()
+        rclpy.shutdown()
+
+
+def test_memory_pipeline_from_cloud_to_qp_trace(tmp_path):
+    assert int(os.environ.get("ROS_DOMAIN_ID", "0")) != 0, "Use an isolated ROS domain"
+    rclpy.init()
+    harness = Node("cbf_memory_full_pipeline")
+    world = Process(world_executable(), {"obstacle_memory_enabled": True}, {}, tmp_path / "full_world.log")
+    controller = Process(controller_executable(), {"obstacle_memory_enabled": True, "trace_enabled": True},
+                         {"/cmd_vel": "/cbf/test_command"}, tmp_path / "full_controller.log")
+    temporal = Process(temporal_executable(), {"obstacle_memory_enabled": True, "debug_enabled": False},
+                       {}, tmp_path / "full_temporal.log")
+    try:
+        static = StaticTransformBroadcaster(harness)
+        transforms = static_transforms(harness)
+        lidar_tf = TransformStamped()
+        lidar_tf.header.frame_id, lidar_tf.child_frame_id = 'base_link', 'utlidar_lidar'
+        lidar_tf.transform.rotation.w = 1.
+        static.sendTransform(transforms + [lidar_tf])
+        dynamic = TransformBroadcaster(harness)
+        pose_pub = harness.create_publisher(Odometry, '/Odometry', 10)
+        velocity_pub = harness.create_publisher(TwistStamped, '/estimated_velocity', 10)
+        cloud_pub = harness.create_publisher(PointCloud2, '/utlidar/time_corrected/cloud', 10)
+        policy_pub = harness.create_publisher(TwistStamped, '/policy_vel', 10)
+        traces = []
+        harness.create_subscription(CbfMemoryTraceBatch, '/cbf/memory_trace', traces.append, qos_profile_sensor_data)
+        start, last_cloud = time.monotonic(), 0.
+        while time.monotonic() - start < 5.0:
+            elapsed = time.monotonic() - start
+            now = harness.get_clock().now().nanoseconds
+            stamp = Time(nanoseconds=now - 20_000_000).to_msg()
+            x = 0. if elapsed < 2.6 else 1.2
+            odom = Odometry()
+            odom.header.frame_id, odom.child_frame_id, odom.header.stamp = 'camera_init', 'body', stamp
+            odom.pose.pose.position.x = x
+            odom.pose.pose.orientation.w = 1.
+            pose_pub.publish(odom)
+            transform = TransformStamped()
+            transform.header, transform.child_frame_id = odom.header, 'body'
+            transform.transform.translation.x = x
+            transform.transform.rotation.w = 1.
+            dynamic.sendTransform(transform)
+            velocity = TwistStamped()
+            velocity.header.frame_id, velocity.header.stamp = 'base_link', stamp
+            velocity_pub.publish(velocity)
+            policy = TwistStamped()
+            policy.header.frame_id = 'base_link'
+            policy.header.stamp = Time(nanoseconds=now).to_msg()
+            policy_pub.publish(policy)
+            if elapsed > 0.7 and elapsed - last_cloud > 0.15:
+                for offset in (0, 65_000_000):
+                    points = np.zeros((64, 4), dtype='<f4')
+                    points[:, 0] = 0.5 if x == 0. else 4.0
+                    points[:, 2] = 0.2
+                    points[:, 3] = np.linspace(0., .06, len(points))
+                    cloud = PointCloud2()
+                    cloud.header.frame_id = 'utlidar_lidar'
+                    cloud.header.stamp = Time(nanoseconds=now - 220_000_000 + offset).to_msg()
+                    cloud.width, cloud.height, cloud.point_step = len(points), 1, 16
+                    cloud.row_step = cloud.width * cloud.point_step
+                    cloud.fields = [PointField(name=name, offset=i*4, datatype=PointField.FLOAT32, count=1)
+                                    for i, name in enumerate(('x', 'y', 'z', 'time'))]
+                    cloud.data = points.tobytes()
+                    cloud_pub.publish(cloud)
+                last_cloud = elapsed
+            rclpy.spin_once(harness, timeout_sec=.01)
+            for process in (world, controller, temporal):
+                assert process.process.poll() is None, process.log_text()
+        records = [record for batch in traces for record in batch.records]
+        assert any(len(record.x) for record in records), temporal.log_text() + world.log_text()
+        assert any(any(record.selected) for record in records), controller.log_text()
+    finally:
+        temporal.close()
+        controller.close()
+        world.close()
+        harness.destroy_node()
+        rclpy.shutdown()
 
 
 def static_transforms(node):

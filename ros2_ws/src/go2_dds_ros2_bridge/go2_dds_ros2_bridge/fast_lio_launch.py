@@ -119,6 +119,11 @@ def _make_runtime_nodes(context, mode: str):
     navigation_config = LaunchConfiguration("navigation_config").perform(context)
     navigation_policy_path = os.environ.get("GO2_NAVIGATION_MODEL_PATH") or LaunchConfiguration("navigation_policy_path").perform(context)
     cbf_enabled = LaunchConfiguration("cbf").perform(context).strip().lower() in ("true", "1", "yes")
+    cbf_memory = LaunchConfiguration("cbf_obstacle_memory").perform(context).strip().lower() in ("true", "1", "yes")
+    if cbf_memory and backend != "cpp":
+        raise ValueError("cbf_obstacle_memory requires backend:=cpp")
+    if cbf_memory and not cbf_enabled:
+        raise ValueError("cbf_obstacle_memory requires cbf:=true")
     map_obstacles = localization and cbf_enabled and LaunchConfiguration("cbf_map_obstacles").perform(context).strip().lower() in ("true", "1", "yes") if localization else False
     cbf_config = LaunchConfiguration("cbf_config").perform(context)
     cbf_mode = yaml.safe_load(Path(cbf_config).read_text())["cbf_control"]["ros__parameters"].get("cbf_mode", "static")
@@ -166,7 +171,8 @@ def _make_runtime_nodes(context, mode: str):
             name="temporal_lidar",
             output="screen",
             parameters=[_node_parameters(temporal_lidar_config, "temporal_lidar",
-                                         {"map_frame": corrected_map_frame})],
+                                         {"map_frame": corrected_map_frame,
+                                          **({"obstacle_memory_enabled": cbf_memory} if backend == "cpp" else {})})],
             condition=IfCondition(LaunchConfiguration("temporal_lidar")),
         ),
         AffinityNode(
@@ -296,7 +302,8 @@ def _make_runtime_nodes(context, mode: str):
             package="go2_cbf_control" if backend == "cpp" else "go2_dds_ros2_bridge",
             executable="cbf_world_state_cpp" if backend == "cpp" else "cbf_world_state",
             name="cbf_world_state", output="screen",
-            parameters=[cbf_config, {"global_frame": corrected_map_frame, "map_rear_obstacles": map_obstacles}],
+            parameters=[cbf_config, {"global_frame": corrected_map_frame, "map_rear_obstacles": map_obstacles,
+                                     **({"obstacle_memory_enabled": cbf_memory} if backend == "cpp" else {})}],
             condition=IfCondition(LaunchConfiguration("cbf"))),
         *([AffinityNode(
                 package="go2_cbf_control" if backend == "cpp" else "go2_dds_ros2_bridge",
@@ -317,6 +324,7 @@ def _make_runtime_nodes(context, mode: str):
             name="cbf_control",
             output="screen",
             parameters=[cbf_config, {"reserve_rear_slots": map_obstacles,
+                                     "obstacle_memory_enabled": cbf_memory,
                                      "trace_enabled": LaunchConfiguration("cbf_trace").perform(context).lower() in ("true", "1", "yes")}],
             condition=IfCondition(LaunchConfiguration("cbf")),
         ),
@@ -503,6 +511,10 @@ def generate_launch_description(mode: str = "odometry") -> LaunchDescription:
             DeclareLaunchArgument(
                 "cbf_trace", default_value="false",
                 description="Record per-cycle CBF solves on /cbf/solve_trace.",
+            ),
+            DeclareLaunchArgument(
+                "cbf_obstacle_memory", default_value="false",
+                description="Add remembered rear obstacle constraints to the CBF QP (C++ backend).",
             ),
             DeclareLaunchArgument(
                 "cbf_config",

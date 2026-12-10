@@ -122,7 +122,22 @@ struct Scan {
   int64_t stamp = 0, start = 0;
   Points base, world, static_points;
   std::vector<uint8_t> states;
+  Points ray_origins, ray_endpoints;
 };
+
+inline void deskew_rays(const Cloud & cloud, const Pose & start, const Pose & end,
+                        const Pose & reference, std::size_t stride, Points & origins,
+                        Points & endpoints) {
+  const double span = cloud.max_time - cloud.min_time;
+  const Quat inverse = reference.q.conjugate();
+  const QuaternionInterpolation interpolation(start.q, end.q);
+  for (std::size_t i = 0; i < cloud.points.size(); i += stride) {
+    const double alpha = span <= 1e-9 ? 0.0 : (cloud.offsets[i] - cloud.min_time) / span;
+    const Vec origin_world = start.p + alpha * (end.p - start.p);
+    origins.push_back(inverse * (origin_world - reference.p));
+    endpoints.push_back(inverse * (interpolation.at(alpha) * cloud.points[i] + origin_world - reference.p));
+  }
+}
 struct Reducer {
   std::vector<std::vector<double>> ranges, z;
   std::vector<int> coverage;

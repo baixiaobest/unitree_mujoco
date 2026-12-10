@@ -77,7 +77,10 @@ async function initialize() {
   const boxGeometry = new THREE.BoxGeometry(0.06, 0.06, 0.18);
   const candidateMaterial = new THREE.MeshStandardMaterial({color: 0x94a3b8});
   const selectedMaterial = new THREE.MeshStandardMaterial({color: 0xff9f43});
-  let candidateBoxes = null, selectedBoxes = null;
+  const memoryMaterial = new THREE.MeshStandardMaterial({color: 0x9a6adb});
+  const selectedMemoryMaterial = new THREE.MeshStandardMaterial({color: 0xe34ee4});
+  const representedMemoryMaterial = new THREE.MeshStandardMaterial({color: 0x339fdb});
+  let candidateBoxes = null, selectedBoxes = null, memoryBoxes = null, selectedMemoryBoxes = null, representedMemoryBoxes = null;
   const transform = new THREE.Object3D();
   function updateBoxes(mesh, points, material, robot) {
     if (!mesh || mesh.userData.capacity < points.length) {
@@ -121,9 +124,16 @@ async function initialize() {
       grid.position.z = ((frame.robot[1] % gridSpacing) + gridSpacing) % gridSpacing;
       candidateBoxes = updateBoxes(candidateBoxes, frame.candidates || [], candidateMaterial, frame.robot);
       selectedBoxes = updateBoxes(selectedBoxes, frame.selected || [], selectedMaterial, frame.robot);
+      const memory = frame.memory?.cells || [];
+      memoryBoxes = updateBoxes(memoryBoxes, memory.filter(point => !point.selected && !point.represented_by_existing), memoryMaterial, frame.robot);
+      selectedMemoryBoxes = updateBoxes(selectedMemoryBoxes, memory.filter(point => point.selected), selectedMemoryMaterial, frame.robot);
+      representedMemoryBoxes = updateBoxes(representedMemoryBoxes, memory.filter(point => point.represented_by_existing), representedMemoryMaterial, frame.robot);
     } else {
       if (candidateBoxes) candidateBoxes.count = 0;
       if (selectedBoxes) selectedBoxes.count = 0;
+      if (memoryBoxes) memoryBoxes.count = 0;
+      if (selectedMemoryBoxes) selectedMemoryBoxes.count = 0;
+      if (representedMemoryBoxes) representedMemoryBoxes.count = 0;
     }
     const sample = frame.joints;
     // Never display the previous sample as if it were the selected cycle's pose.

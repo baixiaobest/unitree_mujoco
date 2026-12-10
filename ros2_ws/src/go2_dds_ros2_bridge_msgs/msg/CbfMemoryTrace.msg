@@ -1,0 +1,14 @@
+builtin_interfaces/Time stamp
+uint64 sequence
+float64 cell_size_m
+float64[] x
+float64[] y
+float64[] z
+float64[] observed_at
+bool[] selected
+bool[] represented_by_existing
+uint64 capacity_hits
+uint64 evictions
+uint64 cleared
+uint64 expired
+uint64 out_of_range

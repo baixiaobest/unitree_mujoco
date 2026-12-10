@@ -160,6 +160,11 @@ def read_cbf_trace(bag):
 
 def read_cbf_timing(bag):
     """Read optional timing batches, keyed by trace sequence and timestamp."""
+    return read_cbf_auxiliary(bag, "/cbf/timing_trace", "CbfTimingTraceBatch")
+
+
+def read_cbf_auxiliary(bag, topic, message_type):
+    """Read optional per-cycle batches without changing older trace messages."""
     import rosbag2_py
     import yaml
     from rclpy.serialization import deserialize_message
@@ -169,11 +174,10 @@ def read_cbf_timing(bag):
     reader.open(rosbag2_py.StorageOptions(uri=str(bag), storage_id=metadata["storage_identifier"]),
                 rosbag2_py.ConverterOptions(input_serialization_format="cdr", output_serialization_format="cdr"))
     types = {item.name: item.type for item in reader.get_all_topics_and_types()}
-    topic = "/cbf/timing_trace"
     if topic not in types:
         return {}
-    if types[topic] != "go2_dds_ros2_bridge_msgs/msg/CbfTimingTraceBatch":
-        raise ValueError("Unexpected CBF timing message type: " + types[topic])
+    if types[topic] != "go2_dds_ros2_bridge_msgs/msg/" + message_type:
+        raise ValueError("Unexpected CBF auxiliary message type: " + types[topic])
     cls = get_message(types[topic])
     result = {}
     while reader.has_next():
@@ -189,6 +193,27 @@ def attach_cbf_timing(frame, record, timing):
     for key in ("timer_lateness", "publish_duration", "callback_to_publish", "qp_update_time"):
         value = getattr(extra, key, None)
         frame[key] = float(value) if value is not None and math.isfinite(value) else None
+    return frame
+
+
+def attach_cbf_memory(frame, record, memories):
+    extra = memories.get((record.sequence, record.stamp.sec, record.stamp.nanosec))
+    if extra is None:
+        frame["memory"] = None
+        return frame
+    if not math.isfinite(extra.cell_size_m) or extra.cell_size_m <= 0:
+        frame["memory"] = None
+        return frame
+    if not (len(extra.x) == len(extra.y) == len(extra.z) == len(extra.observed_at) == len(extra.selected) == len(extra.represented_by_existing)):
+        raise ValueError("Malformed CBF memory trace")
+    frame["memory"] = {
+        "cell_size": float(extra.cell_size_m),
+        "cells": [{"x": float(x), "y": float(y), "z": float(z),
+                   "age": max(0., frame["time"] - observed_at), "selected": bool(selected),
+                   "represented_by_existing": bool(represented)}
+                  for x, y, z, observed_at, selected, represented in zip(extra.x, extra.y, extra.z, extra.observed_at, extra.selected, extra.represented_by_existing)],
+        "capacity_hits": int(extra.capacity_hits), "evictions": int(extra.evictions),
+        "cleared": int(extra.cleared), "expired": int(extra.expired), "out_of_range": int(extra.out_of_range)}
     return frame
 
 
@@ -1006,8 +1031,8 @@ These signals describe estimator consistency; absolute accuracy requires ground 
 <div id="match-plot"></div></main>
 <main id="cbf-panel" hidden><h2>CBF solve replay</h2>
 <div class="cbf-cycle-controls"><div class="row" style="display:flex;flex-wrap:nowrap"><button id="cbf-prev">←</button><input type="range" id="cbf-slider" min="0" value="0" aria-label="CBF cycle" style="flex:1;min-width:0"><button id="cbf-next">→</button></div><p id="cbf-summary"></p></div>
-<p>Obstacle distance is measured from the robot center, not physical body clearance. Policy and command arrows are rotated from body frame into cbf_world.</p>
-<h3>Obstacle positions and velocity commands</h3><div id="cbf-spatial" class="cbf-plot"></div><h3>Recorded robot posture and obstacles</h3><p>Boxes mark 2D obstacle points; their height and width are illustrative. Orange boxes are selected constraints; gray boxes are candidates.</p><p id="cbf-robot-status">Loading model… If it does not appear, run npm ci in src/go2_dds_ros2_bridge/scripts/analyzer_web.</p><div id="cbf-robot-view" class="cbf-robot-view"></div><h3>QP solution and barrier constraints</h3><div id="cbf-constraints" class="cbf-plot"></div><h3>CBF timing</h3><p id="cbf-timing-summary"></p><p>OSQP solve time excludes QP updates. Controller work is measured before publication. Timer lateness is the excess interval since the previous callback, not absolute scheduled-deadline lateness. Publish timing ends when the ROS publish call returns, not when the command is received. Cycles without a solve are omitted from solve statistics.</p><div id="cbf-timing" class="cbf-timeline"></div><h3>CBF measurements over time</h3><div id="cbf-timeline" class="cbf-timeline"></div></main>
+<p>Obstacle distance is measured from the robot center, not physical body clearance. Policy and command arrows are rotated from body frame into cbf_world. Remembered constraints add a cell diagonal to the displayed base margin.</p><p id="cbf-memory-summary"></p>
+<h3>Obstacle positions and velocity commands</h3><div id="cbf-spatial" class="cbf-plot"></div><h3>Recorded robot posture and obstacles</h3><p>Boxes mark 2D obstacle points; their height and width are illustrative. Orange boxes are selected constraints; gray boxes are candidates. Purple boxes are remembered cells; magenta boxes are additional constraints; cyan boxes are represented by existing constraints.</p><p id="cbf-robot-status">Loading model… If it does not appear, run npm ci in src/go2_dds_ros2_bridge/scripts/analyzer_web.</p><div id="cbf-robot-view" class="cbf-robot-view"></div><h3>QP solution and barrier constraints</h3><div id="cbf-constraints" class="cbf-plot"></div><h3>CBF timing</h3><p id="cbf-timing-summary"></p><p>OSQP solve time excludes QP updates. Controller work is measured before publication. Timer lateness is the excess interval since the previous callback, not absolute scheduled-deadline lateness. Publish timing ends when the ROS publish call returns, not when the command is received. Cycles without a solve are omitted from solve statistics.</p><div id="cbf-timing" class="cbf-timeline"></div><h3>CBF measurements over time</h3><div id="cbf-timeline" class="cbf-timeline"></div></main>
 <script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
 <script type="module" src="/cbf_robot.js"></script><script src="/app.js"></script></body></html>"""
 
@@ -1328,12 +1353,15 @@ async function cbfDraw(index){
   const requestId=++cbfRequest; const f=await request('/api/cbf/'+index); if(requestId!==cbfRequest)return; const [x,y,yaw]=f.robot;
   window.dispatchEvent(new CustomEvent('cbf-pose', {detail:f}));
   $('cbf-summary').textContent=`Cycle ${index+1}/${cbfInfo.count} · seq ${f.sequence} · scan ${f.scan_sequence} · ${f.status} · ${f.fallback} · dropped ${f.dropped} · sequence gaps ${cbfInfo.gaps.length}`;
+  const memory=f.memory;
+  $('cbf-memory-summary').textContent=memory?`Memory: ${memory.cells.length} cells (${(memory.cell_size*100).toFixed(0)} cm) · ${memory.cells.filter(p=>p.selected).length} additional · ${memory.cells.filter(p=>p.represented_by_existing).length} represented by existing points · cap hits ${memory.capacity_hits} · evicted ${memory.evictions} · cleared ${memory.cleared} · expired ${memory.expired} · out of range ${memory.out_of_range}`:'No memory trace for this cycle.';
   const timingText=(name,s)=>s.count?`${name}: n=${s.count}, mean ${s.mean.toFixed(3)}, p95 ${s.p95.toFixed(3)}, p99 ${s.p99.toFixed(3)}, max ${s.max.toFixed(3)} ms`:`${name}: no samples`;
   $('cbf-timing-summary').textContent=[['Solve',cbfInfo.timing.solve_summary],['QP update',cbfInfo.timing.qp_update_time_summary],['Controller work',cbfInfo.timing.control_summary],['Timer lateness',cbfInfo.timing.timer_lateness_summary],['Callback to publish return',cbfInfo.timing.callback_to_publish_summary],['Publish call',cbfInfo.timing.publish_duration_summary]].map(([name,s])=>timingText(name,s)).join(' · ');
   const c=Math.cos(yaw),s=Math.sin(yaw), arrow=(v,name,color,body)=>({x:[x,x+(body?c*v[0]-s*v[1]:v[0])],y:[y,y+(body?s*v[0]+c*v[1]:v[1])],mode:'lines+markers',name,line:{color,width:3}});
   const spatial=[{x:cbfInfo.path_x,y:cbfInfo.path_y,mode:'lines',name:'Recorded path',line:{color:'#6495ed'}},{x:f.candidates.map(p=>p[0]),y:f.candidates.map(p=>p[1]),mode:'markers',name:'Candidates',marker:{size:5,color:'#aaa'}},
     {x:f.selected.map(p=>p.x),y:f.selected.map(p=>p.y),mode:'markers',name:'Selected',marker:{size:10,color:f.selected.map(p=>p.residual===null?0:p.residual),colorscale:'RdYlGn',showscale:true},text:f.selected.map(p=>`distance ${p.distance.toFixed(3)} m<br>residual ${p.residual}<br>with slack ${p.relaxed}<br>slack ${p.slack}`),hoverinfo:'text'},
     {x:[x],y:[y],mode:'markers',name:'Robot center',marker:{size:12,color:'blue'}}, arrow(f.measured,'Measured velocity','blue',false),arrow(f.policy,'Policy velocity','orange',true),arrow(f.command,'Published command','green',true)];
+  if(memory){for(const [label,filter,symbol,color] of [['Memory retained',p=>!p.selected&&!p.represented_by_existing,'square-open','#803b9b'],['Memory represented by existing point',p=>p.represented_by_existing,'diamond-open','#339fdb'],['Memory additional',p=>p.selected,'square','#d32fbc']]){const cells=memory.cells.filter(filter);spatial.push({x:cells.map(p=>p.x),y:cells.map(p=>p.y),mode:'markers',name:label,marker:{symbol,size:10,color},text:cells.map(p=>`age ${p.age.toFixed(2)} s<br>height ${p.z.toFixed(2)} m`),hoverinfo:'text'});}}
   Plotly.react('cbf-spatial',spatial,{title:'Observed obstacles and velocities (cbf_world)',legend:{orientation:'h',x:0,y:-0.23},margin:{t:70,r:100,b:120},xaxis:{title:'x (m)',scaleanchor:'y'},yaxis:{title:'y (m)'},shapes:[{type:'circle',x0:x-f.margin,x1:x+f.margin,y0:y-f.margin,y1:y+f.margin,line:{color:'red',dash:'dash'}}]},{responsive:true});
   const validSolution=f.solution&&f.solution.every(Number.isFinite)&&f.selected.every(p=>p.a[0]*f.solution[0]+p.a[1]*f.solution[1]+p.b>=-1e-9);
   const center=validSolution&&f.solution.some(v=>Math.abs(v)>2)?f.solution:[0,0];
@@ -1458,12 +1486,13 @@ def load_viewer(args, bag, compare_bag=None, map_pcd=None, previous=None):
     map_pcd = Path(map_pcd).expanduser().resolve() if map_pcd else None
     cbf = read_cbf_trace(bag)
     cbf_timing = read_cbf_timing(bag) if cbf else {}
+    cbf_memory = read_cbf_auxiliary(bag, "/cbf/memory_trace", "CbfMemoryTraceBatch") if cbf else {}
     joint_states = read_joint_states(bag) if cbf else []
     if cbf:
         import yaml
         topics = yaml.safe_load((bag / "metadata.yaml").read_text())["rosbag2_bagfile_information"]["topics_with_message_count"]
         if not any(item["topic_metadata"]["name"] == args.diagnostics_topic for item in topics):
-            return {"bag": str(bag), "compare_bag": "", "map_pcd": "", "cbf": cbf, "cbf_timing": cbf_timing, "cbf_only": True, "joint_states": joint_states}
+            return {"bag": str(bag), "compare_bag": "", "map_pcd": "", "cbf": cbf, "cbf_timing": cbf_timing, "cbf_memory": cbf_memory, "cbf_only": True, "joint_states": joint_states}
     if previous and previous["bag"] == str(bag) and previous["map_pcd"] == (str(map_pcd) if map_pcd else ""):
         data = previous["data"]
     else:
@@ -1514,7 +1543,7 @@ def load_viewer(args, bag, compare_bag=None, map_pcd=None, previous=None):
     return {"bag": str(bag), "compare_bag": str(compare_bag) if compare_bag else "",
             "map_pcd": str(map_pcd) if map_pcd else "", "data": data,
             "overview": overview, "plots": plot_payloads, "comparison_paths": comparison_paths,
-            "match_replay_path": match_replay_path, "cbf": cbf, "cbf_timing": cbf_timing, "cbf_only": False, "joint_states": joint_states}
+            "match_replay_path": match_replay_path, "cbf": cbf, "cbf_timing": cbf_timing, "cbf_memory": cbf_memory, "cbf_only": False, "joint_states": joint_states}
 
 
 def browse_paths(raw_path, kind):
@@ -1615,6 +1644,7 @@ def serve_viewer(args):
                         raise ValueError("CBF cycle out of range")
                     item = current["cbf"][index]
                     frame = attach_cbf_timing(cbf_frame(*item), item[0], current.get("cbf_timing", {}))
+                    attach_cbf_memory(frame, item[0], current.get("cbf_memory", {}))
                     frame["joints"] = joint_state_at(current.get("joint_states", []), frame["time"])
                     self.json_response(frame)
                 elif path == "/api/overview":

@@ -28,8 +28,10 @@
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_control_snapshot.hpp>
+#include <go2_dds_ros2_bridge_msgs/msg/cbf_memory_snapshot.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_solve_trace_batch.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_timing_trace_batch.hpp>
+#include <go2_dds_ros2_bridge_msgs/msg/cbf_memory_trace_batch.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_dynamic_snapshot.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_world_scan.hpp>
 #include <osqp.h>
@@ -44,13 +46,24 @@ using namespace go2_cbf_control;
 class CbfControlNode final : public rclcpp::Node {
  public:
   CbfControlNode() : Node("cbf_control"), config_(read_config()), qp_(config_) {
+    memory_enabled_ = declare_parameter<bool>("obstacle_memory_enabled", false);
+    if (memory_enabled_) {
+      memory_max_constraints_ = declare_parameter("memory_max_constraints", kMaxMemoryPoints);
+      if (memory_max_constraints_ < 0 || memory_max_constraints_ > kMaxMemoryPoints) {
+        throw std::invalid_argument("memory_max_constraints must be between 0 and 16");
+      }
+      memory_qp_ = std::make_unique<MemoryCbfQp>(config_);
+    }
     trace_enabled_ = declare_parameter<bool>("trace_enabled", false);
     if (trace_enabled_) {
       trace_buffer_ = std::make_unique<TraceBuffer>();
+      if (memory_enabled_) memory_trace_buffer_ = std::make_unique<MemoryTraceBuffer>();
       trace_pub_ = create_publisher<go2_dds_ros2_bridge_msgs::msg::CbfSolveTraceBatch>(
         "/cbf/solve_trace", rclcpp::QoS(10).best_effort());
       timing_pub_ = create_publisher<go2_dds_ros2_bridge_msgs::msg::CbfTimingTraceBatch>(
         "/cbf/timing_trace", rclcpp::QoS(10).best_effort());
+      if (memory_enabled_) memory_trace_pub_ = create_publisher<go2_dds_ros2_bridge_msgs::msg::CbfMemoryTraceBatch>(
+        "/cbf/memory_trace", rclcpp::QoS(10).best_effort());
     }
     rear_quota_ = declare_parameter<bool>("reserve_rear_slots", false);
     if (config_.fallback_linear_decel_mps2 <= 0.0 || config_.fallback_yaw_decel_radps2 <= 0.0) {
@@ -73,10 +86,19 @@ class CbfControlNode final : public rclcpp::Node {
         std::lock_guard<std::mutex> lock(goal_region_mutex_);
         in_goal_region_ = message->data;
       }, input_options);
-    scan_sub_ = create_subscription<go2_dds_ros2_bridge_msgs::msg::CbfControlSnapshot>(
-      config_.scan_topic, qos, [this](go2_dds_ros2_bridge_msgs::msg::CbfControlSnapshot::SharedPtr message) {
-        std::lock_guard<std::mutex> lock(scan_mutex_); scan_ = std::move(message);
-      }, input_options);
+    if (memory_enabled_) {
+      memory_sub_ = create_subscription<go2_dds_ros2_bridge_msgs::msg::CbfMemorySnapshot>(
+        "/cbf/memory_snapshot", qos, [this](go2_dds_ros2_bridge_msgs::msg::CbfMemorySnapshot::SharedPtr message) {
+          std::lock_guard<std::mutex> lock(scan_mutex_);
+          scan_ = std::shared_ptr<go2_dds_ros2_bridge_msgs::msg::CbfControlSnapshot>(message, &message->state);
+          memory_snapshot_ = std::move(message);
+        }, input_options);
+    } else {
+      scan_sub_ = create_subscription<go2_dds_ros2_bridge_msgs::msg::CbfControlSnapshot>(
+        config_.scan_topic, qos, [this](go2_dds_ros2_bridge_msgs::msg::CbfControlSnapshot::SharedPtr message) {
+          std::lock_guard<std::mutex> lock(scan_mutex_); scan_ = std::move(message);
+        }, input_options);
+    }
     if (config_.cbf_mode == "dynamic") {
       dynamic_sub_ = create_subscription<go2_dds_ros2_bridge_msgs::msg::CbfDynamicSnapshot>(
         "/cbf/dynamic_snapshot", qos, [this](go2_dds_ros2_bridge_msgs::msg::CbfDynamicSnapshot::SharedPtr message) {
@@ -124,15 +146,28 @@ class CbfControlNode final : public rclcpp::Node {
     double timer_lateness{}, publish_duration{}, callback_to_publish{}, qp_update{};
     double max_slack{};
     std::array<Point, kCandidateBins> candidates{};
-    std::array<Point, kMaxPoints> selected{};
-    std::array<double, kMaxPoints> slack{};
+    std::array<Point, kMaxTotalPoints> selected{};
+    std::array<double, kMaxTotalPoints> slack{};
     int candidate_count{}, selected_count{};
+  };
+  // Keep the large cell history out of the ordinary trace ring. Both rings
+  // share the same producer/consumer indices and are published together.
+  struct MemoryTraceRecord {
+    struct MemoryCell { double x, y, z, observed_at; bool selected, represented_by_existing; };
+    std::array<MemoryCell, 1000> memory_cells{};
+    std::size_t memory_count{};
+    double memory_cell_size{};
+    uint64_t memory_capacity_hits{}, memory_evictions{}, memory_cleared{}, memory_expired{}, memory_out_of_range{};
   };
   struct TraceBuffer {
     static constexpr size_t capacity = 256;
     std::array<TraceRecord, capacity> records{};
     std::atomic<size_t> write{0}, read{0};
     std::atomic<uint64_t> dropped{0};
+  };
+  static_assert(sizeof(TraceRecord) < 24000, "Ordinary traces must not reserve per-cell memory history");
+  struct MemoryTraceBuffer {
+    std::array<MemoryTraceRecord, TraceBuffer::capacity> records{};
   };
   void trace_worker() {
     using Batch = go2_dds_ros2_bridge_msgs::msg::CbfSolveTraceBatch;
@@ -142,6 +177,8 @@ class CbfControlNode final : public rclcpp::Node {
       batch.header.stamp = now();
       go2_dds_ros2_bridge_msgs::msg::CbfTimingTraceBatch timing_batch;
       timing_batch.header = batch.header;
+      go2_dds_ros2_bridge_msgs::msg::CbfMemoryTraceBatch memory_batch;
+      memory_batch.header = batch.header;
       auto & buffer = *trace_buffer_;
       size_t read = buffer.read.load(std::memory_order_relaxed);
       const size_t end = buffer.write.load(std::memory_order_acquire);
@@ -168,7 +205,7 @@ class CbfControlNode final : public rclcpp::Node {
           out.obstacle_vx.push_back(point.velocity_x); out.obstacle_vy.push_back(point.velocity_y);
           out.row_a_x.push_back(2.0 * rx); out.row_a_y.push_back(2.0 * ry);
           out.row_b.push_back(dynamic_barrier_offset(rx, ry, item.vx, item.vy, point.velocity_x, point.velocity_y,
-                                                   config_.gamma1, config_.gamma2, item.margin));
+                                                   config_.gamma1, config_.gamma2, item.margin + point.margin_adjustment));
           out.slack.push_back(item.slack[i]);
         }
         batch.records.push_back(std::move(out));
@@ -179,6 +216,22 @@ class CbfControlNode final : public rclcpp::Node {
         timing.callback_to_publish = item.callback_to_publish;
         timing.qp_update_time = item.qp_update;
         timing_batch.records.push_back(std::move(timing));
+        if (memory_enabled_) {
+          const auto & memory_item = memory_trace_buffer_->records[read % TraceBuffer::capacity];
+          go2_dds_ros2_bridge_msgs::msg::CbfMemoryTrace trace;
+          trace.stamp = item.stamp; trace.sequence = item.sequence;
+          trace.cell_size_m = memory_item.memory_cell_size;
+          trace.capacity_hits = memory_item.memory_capacity_hits; trace.evictions = memory_item.memory_evictions;
+          trace.cleared = memory_item.memory_cleared; trace.expired = memory_item.memory_expired;
+          trace.out_of_range = memory_item.memory_out_of_range;
+          for (std::size_t i = 0; i < memory_item.memory_count; ++i) {
+            const auto & cell = memory_item.memory_cells[i];
+            trace.x.push_back(cell.x); trace.y.push_back(cell.y); trace.z.push_back(cell.z);
+            trace.observed_at.push_back(cell.observed_at); trace.selected.push_back(cell.selected);
+            trace.represented_by_existing.push_back(cell.represented_by_existing);
+          }
+          memory_batch.records.push_back(std::move(trace));
+        }
         ++read;
       }
       buffer.read.store(read, std::memory_order_release);
@@ -186,6 +239,7 @@ class CbfControlNode final : public rclcpp::Node {
       if (!batch.records.empty()) {
         trace_pub_->publish(batch);
         timing_pub_->publish(timing_batch);
+        if (memory_trace_pub_) memory_trace_pub_->publish(memory_batch);
       }
     }
   }
@@ -254,10 +308,12 @@ class CbfControlNode final : public rclcpp::Node {
     return true;
   }
 
-  bool try_copy_scan(std::shared_ptr<go2_dds_ros2_bridge_msgs::msg::CbfControlSnapshot> & destination) {
+  bool try_copy_scan(std::shared_ptr<go2_dds_ros2_bridge_msgs::msg::CbfControlSnapshot> & destination,
+                     std::shared_ptr<go2_dds_ros2_bridge_msgs::msg::CbfMemorySnapshot> & memory) {
     std::unique_lock<std::mutex> lock(scan_mutex_, std::try_to_lock);
     if (!lock.owns_lock() || !scan_) return false;
     destination = scan_;
+    memory = memory_snapshot_;
     return true;
   }
 
@@ -318,7 +374,7 @@ class CbfControlNode final : public rclcpp::Node {
     const go2_dds_ros2_bridge_msgs::msg::CbfWorldScan & scan,
     const double robot_x, const double robot_y, const double robot_yaw,
     const go2_dds_ros2_bridge_msgs::msg::CbfDynamicSnapshot * dynamic,
-    std::array<Point, kMaxPoints> & selected, int & selected_count,
+    std::array<Point, kMaxTotalPoints> & selected, int & selected_count,
     std::array<Point, kCandidateBins> & candidates, int & candidate_count,
     int & front_candidate_count, int & static_candidate_count) const
   {
@@ -386,6 +442,76 @@ class CbfControlNode final : public rclcpp::Node {
     return true;
   }
 
+  bool select_memory_points(
+    const go2_dds_ros2_bridge_msgs::msg::CbfMemorySnapshot & memory,
+    const double robot_x, const double robot_y, const double yaw,
+    std::array<Point, kMaxTotalPoints> & selected, int & selected_count,
+    std::array<bool, 1000> & selected_memory, std::array<bool, 1000> & represented_memory,
+    const double now_seconds) const
+  {
+    const std::size_t count = memory.x.size();
+    if (!std::isfinite(memory.max_age_s) || memory.max_age_s <= 0 || !std::isfinite(memory.cell_size_m) ||
+        memory.cell_size_m <= 0 || memory.cell_size_m > 1.0 || count > 1000 || memory.y.size() != count || memory.z.size() != count ||
+        memory.observed_at.size() != count) return false;
+    struct Candidate { std::size_t index; double distance; int sector; };
+    std::array<Candidate, 1000> eligible{};
+    std::size_t eligible_count = 0;
+    const double c = std::cos(yaw), s = std::sin(yaw);
+    for (std::size_t i = 0; i < count; ++i) {
+      if (!std::isfinite(memory.x[i]) || !std::isfinite(memory.y[i]) ||
+          !std::isfinite(memory.z[i]) || !std::isfinite(memory.observed_at[i])) return false;
+      if (memory.observed_at[i] > now_seconds + 0.001) return false;
+      if (now_seconds - memory.observed_at[i] > memory.max_age_s) continue;
+      const double x = memory.x[i] - robot_x, y = memory.y[i] - robot_y;
+      const double bx = c * x + s * y, by = -s * x + c * y;
+      if (bx >= 0) continue;
+      const double distance = std::hypot(x, y);
+      if (distance <= 1e-4 || distance > config_.d_cbf_active_m) continue;
+      const double cell_x = std::floor(memory.x[i] / memory.cell_size_m);
+      const double cell_y = std::floor(memory.y[i] / memory.cell_size_m);
+      bool duplicate = false;
+      for (int j = 0; j < selected_count; ++j) {
+        // A moving-object constraint is not equivalent to a static memory
+        // constraint, even if their positions occupy the same cell.
+        if (selected[j].velocity_x != 0.0 || selected[j].velocity_y != 0.0) continue;
+        const double sx = selected[j].x + robot_x, sy = selected[j].y + robot_y;
+        const bool same_cell = cell_x == std::floor(sx / memory.cell_size_m) &&
+                               cell_y == std::floor(sy / memory.cell_size_m);
+        if (same_cell) {
+          selected[j].margin_adjustment = std::max(selected[j].margin_adjustment,
+                                                   std::sqrt(2.0) * memory.cell_size_m);
+          represented_memory[i] = true;
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) continue;
+      const int sector = std::clamp(static_cast<int>((std::atan2(by, -bx) / M_PI + 0.5) * 16), 0, 15);
+      eligible[eligible_count++] = {i, distance, sector};
+    }
+    std::sort(eligible.begin(), eligible.begin() + eligible_count, [](const auto & a, const auto & b) {
+      return a.distance == b.distance ? a.index < b.index : a.distance < b.distance;
+    });
+    std::array<bool, 16> sectors{};
+    std::array<bool, 1000> used{};
+    int added = 0;
+    auto append = [&](const Candidate & item) {
+      selected[selected_count++] = {memory.x[item.index] - robot_x, memory.y[item.index] - robot_y,
+                                    item.distance, true, 0.0, 0.0, std::sqrt(2.0) * memory.cell_size_m};
+      used[item.index] = true;
+      selected_memory[item.index] = true;
+      ++added;
+    };
+    for (std::size_t i = 0; i < eligible_count && added < memory_max_constraints_; ++i) {
+      const auto & item = eligible[i];
+      if (!sectors[item.sector]) { sectors[item.sector] = true; append(item); }
+    }
+    for (std::size_t i = 0; i < eligible_count && added < memory_max_constraints_; ++i) {
+      if (!used[eligible[i].index]) append(eligible[i]);
+    }
+    return true;
+  }
+
   // Solved and time-limited iterates must satisfy the actual unscaled QP rows.
   // Output deadzones/fallback happen later and are not certified by this check.
   const char * normal_solution_validation_failure(const SolverResult & result, const int count) const
@@ -401,9 +527,10 @@ class CbfControlNode final : public rclcpp::Node {
     last_control_ = start;
     std::shared_ptr<geometry_msgs::msg::TwistStamped> policy;
     std::shared_ptr<go2_dds_ros2_bridge_msgs::msg::CbfControlSnapshot> scan;
+    std::shared_ptr<go2_dds_ros2_bridge_msgs::msg::CbfMemorySnapshot> memory;
     std::shared_ptr<go2_dds_ros2_bridge_msgs::msg::CbfDynamicSnapshot> dynamic;
     const bool in_goal_region = try_copy_goal_region().value_or(false);
-    const bool inputs_available = try_copy_policy(policy) && try_copy_scan(scan);
+    const bool inputs_available = try_copy_policy(policy) && try_copy_scan(scan, memory);
     bool dynamic_active = false;
     std::string dynamic_reason = config_.cbf_mode == "static" ? "static_selected" : "dynamic_unavailable";
     if (config_.cbf_mode == "dynamic" && scan && try_copy_dynamic(dynamic)) {
@@ -444,13 +571,17 @@ class CbfControlNode final : public rclcpp::Node {
     else if (velocity_age > config_.velocity_timeout_s) fallback_reason = "velocity_stale";
     else if (scan_age > config_.scan_timeout_s) fallback_reason = "scan_stale";
     else if (timer_lateness_s > config_.publish_deadline_s) fallback_reason = "timer_late";
-    std::array<Point, kMaxPoints> selected{};
+    std::array<Point, kMaxTotalPoints> selected{};
     int selected_count = 0;
+    std::optional<std::array<bool, 1000>> selected_memory;
+    std::optional<std::array<bool, 1000>> represented_memory;
+    if (memory_enabled_) { selected_memory.emplace(); represented_memory.emplace(); }
     std::array<Point, kCandidateBins> candidates{};
     int candidate_count = 0;
     int front_candidate_count = 0;
     int static_candidate_count = 0;
     SolverResult result;
+    bool qp_called = false;
     double nominal_x = 0.0, nominal_y = 0.0, margin = config_.d_margin_m;
     double policy_target_x = filtered_policy_x_, policy_target_y = filtered_policy_y_;
     double measured_x = 0.0, measured_y = 0.0, command_x = 0.0, command_y = 0.0, command_wz = 0.0;
@@ -469,6 +600,13 @@ class CbfControlNode final : public rclcpp::Node {
         scan->scan, scan->robot_xy_m[0], scan->robot_xy_m[1], yaw, dynamic_active ? dynamic.get() : nullptr,
         selected, selected_count, candidates, candidate_count, front_candidate_count, static_candidate_count);
       if (!healthy) fallback_reason = "malformed_scan";
+    }
+    const int original_selected_count = selected_count;
+    if (healthy && memory_enabled_) {
+      healthy = memory && select_memory_points(*memory, scan->robot_xy_m[0], scan->robot_xy_m[1],
+                                                yaw, selected, selected_count, *selected_memory,
+                                                *represented_memory, now().seconds());
+      if (!healthy) fallback_reason = "malformed_memory_snapshot";
     }
     if (healthy) {
       const double zoh = go2_cbf_control::zoh_gain(step_s, config_.tracking_tau_s);
@@ -499,9 +637,16 @@ class CbfControlNode final : public rclcpp::Node {
         result.update_ok = true;
         result.status_text = "no_active_obstacles";
       } else {
-        result = qp_.solve(cy * nominal_x - sy * nominal_y, sy * nominal_x + cy * nominal_y,
-          selected, selected_count, scan->velocity_xy_mps[0], scan->velocity_xy_mps[1], margin,
-          lower_x, lower_y, upper_x, upper_y, yaw);
+        qp_called = true;
+        if (memory_enabled_) {
+          result = memory_qp_->solve(cy * nominal_x - sy * nominal_y, sy * nominal_x + cy * nominal_y,
+            selected, selected_count, scan->velocity_xy_mps[0], scan->velocity_xy_mps[1], margin,
+            lower_x, lower_y, upper_x, upper_y, yaw, original_selected_count > 0 ? original_selected_count : selected_count);
+        } else {
+          result = qp_.solve(cy * nominal_x - sy * nominal_y, sy * nominal_x + cy * nominal_y,
+            selected, selected_count, scan->velocity_xy_mps[0], scan->velocity_xy_mps[1], margin,
+            lower_x, lower_y, upper_x, upper_y, yaw);
+        }
         const char * validation_failure = normal_solution_validation_failure(result, selected_count);
         bool candidate_valid = validation_failure == nullptr;
         healthy = result.update_ok && candidate_valid && (result.solved || result.timed_out_or_iter_limit);
@@ -612,6 +757,26 @@ class CbfControlNode final : public rclcpp::Node {
         item.candidate_count = candidate_count; item.selected_count = selected_count;
         std::copy_n(candidates.begin(), candidate_count, item.candidates.begin());
         std::copy_n(selected.begin(), selected_count, item.selected.begin()); item.slack = result.slack;
+        if (memory_enabled_) {
+          auto & memory_item = memory_trace_buffer_->records[write % TraceBuffer::capacity];
+          memory_item.memory_count = 0;
+          memory_item.memory_cell_size = 0;
+          memory_item.memory_capacity_hits = memory_item.memory_evictions = memory_item.memory_cleared =
+            memory_item.memory_expired = memory_item.memory_out_of_range = 0;
+          if (memory && memory->x.size() <= memory_item.memory_cells.size() &&
+              memory->x.size() == memory->y.size() && memory->x.size() == memory->z.size() &&
+              memory->x.size() == memory->observed_at.size()) {
+            memory_item.memory_count = memory->x.size();
+            memory_item.memory_cell_size = memory->cell_size_m;
+            for (std::size_t i = 0; i < memory_item.memory_count; ++i) {
+              memory_item.memory_cells[i] = {memory->x[i], memory->y[i], memory->z[i], memory->observed_at[i],
+                                            qp_called && (*selected_memory)[i], qp_called && (*represented_memory)[i]};
+            }
+            memory_item.memory_capacity_hits = memory->capacity_hits; memory_item.memory_evictions = memory->evictions;
+            memory_item.memory_cleared = memory->cleared; memory_item.memory_expired = memory->expired;
+            memory_item.memory_out_of_range = memory->out_of_range;
+          }
+        }
         buffer.write.store(write + 1, std::memory_order_release);
       }
     }
@@ -644,7 +809,7 @@ class CbfControlNode final : public rclcpp::Node {
     double timer_lateness_s, double release_to_publish_s, const SolverResult & result,
     const std::array<Point, kCandidateBins> & candidates, int candidate_count,
     int front_candidate_count, int static_candidate_count,
-    const std::array<Point, kMaxPoints> & selected, int selected_count,
+    const std::array<Point, kMaxTotalPoints> & selected, int selected_count,
     uint64_t timeout_count, uint64_t fallback_transitions, double bad_solve_duration_s,
     bool holding_last_valid_command, const char * fallback_reason,
     const go2_dds_ros2_bridge_msgs::msg::CbfControlSnapshot * snapshot,
@@ -866,24 +1031,30 @@ class CbfControlNode final : public rclcpp::Node {
     std::array<double, 2 * kFrontScanBins> front_points_xy_m{}, front_velocity_xy_mps{};
     std::array<uint8_t, kFrontScanBins> front_reflection_hits{};
     std::array<Point, kCandidateBins> candidates{}; int candidate_count{}, front_candidate_count{}, static_candidate_count{};
-    std::array<Point, kMaxPoints> selected{}; int selected_count{};
+    std::array<Point, kMaxTotalPoints> selected{}; int selected_count{};
   };
 
   bool trace_enabled_{};
   std::unique_ptr<TraceBuffer> trace_buffer_;
+  std::unique_ptr<MemoryTraceBuffer> memory_trace_buffer_;
   std::atomic<bool> trace_stop_{false};
   std::thread trace_thread_;
   uint64_t trace_sequence_{};
   rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfSolveTraceBatch>::SharedPtr trace_pub_;
   rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfTimingTraceBatch>::SharedPtr timing_pub_;
+  rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfMemoryTraceBatch>::SharedPtr memory_trace_pub_;
   std::string active_session_;
   bool rear_quota_{};
+  bool memory_enabled_{};
+  int memory_max_constraints_{kMaxMemoryPoints};
   Config config_;
   CbfQp qp_;
+  std::unique_ptr<MemoryCbfQp> memory_qp_;
   rclcpp::CallbackGroup::SharedPtr io_group_, control_group_, debug_group_;
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr policy_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr goal_region_sub_;
   rclcpp::Subscription<go2_dds_ros2_bridge_msgs::msg::CbfControlSnapshot>::SharedPtr scan_sub_;
+  rclcpp::Subscription<go2_dds_ros2_bridge_msgs::msg::CbfMemorySnapshot>::SharedPtr memory_sub_;
   rclcpp::Subscription<go2_dds_ros2_bridge_msgs::msg::CbfDynamicSnapshot>::SharedPtr dynamic_sub_;
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr command_pub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr status_pub_;
@@ -893,6 +1064,7 @@ class CbfControlNode final : public rclcpp::Node {
   mutable std::mutex policy_mutex_, scan_mutex_, dynamic_mutex_, goal_region_mutex_, debug_mutex_;
   std::shared_ptr<geometry_msgs::msg::TwistStamped> policy_;
   std::shared_ptr<go2_dds_ros2_bridge_msgs::msg::CbfControlSnapshot> scan_;
+  std::shared_ptr<go2_dds_ros2_bridge_msgs::msg::CbfMemorySnapshot> memory_snapshot_;
   std::shared_ptr<go2_dds_ros2_bridge_msgs::msg::CbfDynamicSnapshot> dynamic_;
   std::optional<bool> in_goal_region_;
   Clock::time_point last_control_{};

@@ -233,6 +233,7 @@ if(BUILD_TESTING)
     ENV PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TIMEOUT 60)
   ament_add_pytest_test(test_shared_imu_supervisor test/test_shared_imu_supervisor.py)
   ament_add_pytest_test(test_cbf_world test/test_cbf_world.py)
+  ament_add_pytest_test(test_cbf_trace_viewer test/test_cbf_trace_viewer.py)
   ament_add_pytest_test(test_learned_motion_integration test/test_learned_motion_integration.py)
   ament_add_pytest_test(test_cbf_map test/test_cbf_map.py)
   ament_add_pytest_test(test_cbf_world_ros test/test_cbf_world_ros.py

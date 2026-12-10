@@ -96,6 +96,67 @@ TEST(WorldQp, FiniteTimeLimitedInfeasibleCandidateIsRejected) {
   EXPECT_STREQ(validate_candidate(r,1,.5),"nonfinite_slack");
 }
 
+TEST(WorldQp, AdditionalMemoryRowsConstrainTheSolution) {
+  auto config = configuration();
+  config.max_cbf_slack = 0.5;
+  config.solver_time_limit_s = 1.0;
+  MemoryCbfQp qp(config, 1e-5, 30000);
+  std::array<Point, kMaxTotalPoints> points{};
+  for (int i = 0; i < kMaxPoints; ++i) points[i] = {2.0, 0.0, 2.0, false};
+  points[64] = {1.0, 0.0, 1.0, true};
+  const auto result = qp.solve(1.0, 0.0, points, 65, 0.5, 0.0, 0.7, -5, -5, 5, 5);
+  ASSERT_TRUE(result.solved) << result.status_text << " violation=" << result.max_constraint_violation;
+  EXPECT_LT(result.u_x, -0.65);
+  EXPECT_LE(result.max_constraint_violation, 1e-3);
+}
+
+TEST(WorldQp, EnlargedWorkspaceAgreesWithOriginalWhenNoMemoryIsSelected) {
+  auto config = configuration();
+  config.solver_time_limit_s = 1.0;
+  CbfQp original(config, 1e-5, 30000);
+  MemoryCbfQp expanded(config, 1e-5, 30000);
+  std::array<Point, kMaxTotalPoints> points{};
+  points[0] = {1., 0., 1., false};
+  points[1] = {0., 1.2, 1.2, false};
+  const auto a = original.solve(0.4, 0.3, points, 2, 0.5, 0., 0.7, -5, -5, 5, 5);
+  const auto b = expanded.solve(0.4, 0.3, points, 2, 0.5, 0., 0.7, -5, -5, 5, 5);
+  ASSERT_TRUE(a.solved) << a.status_text;
+  ASSERT_TRUE(b.solved) << b.status_text;
+  EXPECT_NEAR(a.u_x, b.u_x, 1e-3);
+  EXPECT_NEAR(a.u_y, b.u_y, 1e-3);
+}
+
+TEST(WorldQp, MemoryCellInflationMakesBarrierMoreConservative) {
+  auto config = configuration();
+  config.solver_time_limit_s = 1.0;
+  MemoryCbfQp qp(config, 1e-5, 30000);
+  std::array<Point, kMaxTotalPoints> points{};
+  points[0] = {1.0, 0.0, 1.0, true};
+  const auto normal = qp.solve(0.5, 0.0, points, 1, 0.3, 0., 0.7, -5, -5, 5, 5);
+  points[0].margin_adjustment = 0.14;
+  const auto inflated = qp.solve(0.5, 0.0, points, 1, 0.3, 0., 0.7, -5, -5, 5, 5);
+  ASSERT_TRUE(normal.solved);
+  ASSERT_TRUE(inflated.solved);
+  EXPECT_LT(inflated.u_x, normal.u_x);
+}
+
+TEST(WorldQp, ExtraRowsPreserveExistingSlackPenaltyNormalization) {
+  auto config = configuration();
+  config.solver_time_limit_s = 1.0;
+  config.slack_penalty = 0.02;
+  CbfQp original(config, 1e-7, 30000);
+  MemoryCbfQp expanded(config, 1e-7, 30000);
+  std::array<Point, kMaxTotalPoints> points{};
+  points[0] = {.69, 0., .69, false};
+  points[1] = {2., 0., 2., true};
+  const auto a = original.solve(0., 0., points, 1, 0., 0., .7, -5, -5, 5, 5);
+  const auto b = expanded.solve(0., 0., points, 2, 0., 0., .7, -5, -5, 5, 5, 0., 1);
+  ASSERT_TRUE(a.solved) << a.status_text;
+  ASSERT_TRUE(b.solved) << b.status_text;
+  EXPECT_NEAR(a.u_x, b.u_x, 1e-4);
+  EXPECT_NEAR(a.slack[0], b.slack[0], 1e-4);
+}
+
 // Independent analytic projection onto a half-plane with inactive box limits.
 TEST(WorldQp, MatchesAnalyticBarrierProjection) {
   auto config=configuration(); StaticCbfQp qp(config,1e-7,10000);

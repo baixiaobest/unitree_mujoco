@@ -5,6 +5,7 @@
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_scan.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/cbf_scan3_d.hpp>
+#include <go2_dds_ros2_bridge_msgs/msg/cbf_ray_scan.hpp>
 #include <go2_dds_ros2_bridge_msgs/msg/temporal_lidar_observation.hpp>
 #include <map>
 #include <rclcpp/create_timer.hpp>
@@ -55,6 +56,7 @@ class TemporalLidar : public rclcpp::Node {
       scale_, age_max_;
   int max_pending_;
   bool prediction_, debug_, freeze_, frozen_ = false, used_prediction_ = false;
+  bool memory_enabled_ = false;
   tf2_ros::Buffer buffer_;
   tf2_ros::TransformListener listener_;
   std::deque<Pending> pending_;
@@ -77,6 +79,7 @@ class TemporalLidar : public rclcpp::Node {
   rclcpp::Publisher<Observation>::SharedPtr observation_pub_;
   rclcpp::Publisher<Scan2D>::SharedPtr cbf_pub_;
   rclcpp::Publisher<Scan3D>::SharedPtr xyz_pub_;
+  rclcpp::Publisher<go2_dds_ros2_bridge_msgs::msg::CbfRayScan>::SharedPtr ray_pub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
       diagnostics_pub_;
   std::array<rclcpp::Publisher<PointCloud>::SharedPtr, 4> debug_frames_;
@@ -90,6 +93,7 @@ public:
       : Node("temporal_lidar"), buffer_(get_clock()),
         listener_(buffer_, this, false) {
     input_ = param<std::string>("input_topic", "/utlidar/time_corrected/cloud");
+    memory_enabled_ = param("obstacle_memory_enabled", false);
     output_ = param<std::string>("output_topic", "/temporal_lidar/observation");
     cbf_topic_ = param<std::string>("cbf_scan_topic", "/cbf/scan");
     map_ = param<std::string>("map_frame", "camera_init_correct");
@@ -139,6 +143,8 @@ public:
     observation_pub_ = create_publisher<Observation>(output_, output_qos);
     cbf_pub_ = create_publisher<Scan2D>(cbf_topic_, output_qos);
     xyz_pub_ = create_publisher<Scan3D>("/cbf/scan_xyz", output_qos);
+    if (memory_enabled_)
+      ray_pub_ = create_publisher<go2_dds_ros2_bridge_msgs::msg::CbfRayScan>("/cbf/scan_rays", output_qos);
     diagnostics_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
         "/temporal_lidar/cbf_prediction_status", 10);
     cloud_sub_ = create_subscription<PointCloud>(
@@ -334,6 +340,7 @@ private:
     return *pending.decoded;
   }
   std::optional<Scan> complete(const Cloud &a, const Cloud &b, bool allow) {
+    used_prediction_ = false;
     std::array<std::optional<Pose>, 5> transforms;
     {
       Profile::Scope stage(profile_, "tf_checks");
@@ -355,8 +362,27 @@ private:
       deskew(b, *transforms[3], *transforms[4], *transforms[0], work_);
     }
     Profile::Scope stage(profile_, "reduction");
-    return reducer_.reduce(work_, *transforms[0], config_,
-                           std::min(a.start, b.start), b.end);
+    auto scan = reducer_.reduce(work_, *transforms[0], config_,
+                                std::min(a.start, b.start), b.end);
+    // Only the sensor frame identifies the physical emission origin. Other
+    // cloud frames remain useful for obstacle hits, but cannot prove free space.
+    if (memory_enabled_ && !used_prediction_ && a.frame == "utlidar_lidar" && b.frame == "utlidar_lidar") {
+      constexpr std::size_t kMaxPhysicalRays = 2048;
+      const std::size_t stride = std::max<std::size_t>(1, (a.points.size() + b.points.size() + kMaxPhysicalRays - 1) / kMaxPhysicalRays);
+      deskew_rays(a, *transforms[1], *transforms[2], *transforms[0], stride, scan.ray_origins, scan.ray_endpoints);
+      deskew_rays(b, *transforms[3], *transforms[4], *transforms[0], stride, scan.ray_origins, scan.ray_endpoints);
+    } else if (memory_enabled_) {
+      // A transformed cloud still provides physical endpoints, but its frame
+      // origin may not be the emitter or its pose may have been predicted.
+      // Never use those origins as free-space evidence.
+      constexpr std::size_t kMaxPhysicalReturns = 2048;
+      const std::size_t stride = std::max<std::size_t>(1, (work_.size() + kMaxPhysicalReturns - 1) / kMaxPhysicalReturns);
+      for (std::size_t i = 0; i < work_.size(); i += stride) {
+        scan.ray_origins.push_back(Vec::Constant(std::numeric_limits<double>::quiet_NaN()));
+        scan.ray_endpoints.push_back(work_[i]);
+      }
+    }
+    return scan;
   }
   bool claim(Pair key) { return published_.insert(key).second; }
   void cleanup() {
@@ -505,6 +531,20 @@ private:
     }
     cbf_pub_->publish(out);
     xyz_pub_->publish(xyz);
+    if (ray_pub_) {
+      go2_dds_ros2_bridge_msgs::msg::CbfRayScan rays;
+      rays.scan = xyz;
+      rays.capture_fov_deg = config_.fov;
+      rays.origins_xyz.reserve(scan.ray_origins.size() * 3);
+      rays.endpoints_xyz.reserve(scan.ray_endpoints.size() * 3);
+      for (std::size_t i = 0; i < scan.ray_origins.size(); ++i) {
+        for (int axis = 0; axis < 3; ++axis) {
+          rays.origins_xyz.push_back(static_cast<float>(scan.ray_origins[i][axis]));
+          rays.endpoints_xyz.push_back(static_cast<float>(scan.ray_endpoints[i][axis]));
+        }
+      }
+      ray_pub_->publish(rays);
+    }
     last_cbf_ = scan.stamp;
     return true;
   }

@@ -134,6 +134,23 @@ TEST(Core, QuaternionSignAndTime) {
   EXPECT_FALSE(adjacent(1000000000, 1130000000, c));
   EXPECT_EQ(point_stamp(1000000000, .0000000015), 1000000002);
 }
+
+TEST(Core, PhysicalRayDeskewPreservesMovingSensorOrigins) {
+  temporal::Cloud cloud;
+  cloud.points = {temporal::Vec(1, 0, 0), temporal::Vec(1, 0, 0)};
+  cloud.offsets = {0., 1.};
+  cloud.min_time = 0.; cloud.max_time = 1.;
+  temporal::Pose start, end, reference;
+  end.p = temporal::Vec(1, 0, 0);
+  reference.p = temporal::Vec(1, 0, 0);
+  temporal::Points origins, endpoints;
+  temporal::deskew_rays(cloud, start, end, reference, 1, origins, endpoints);
+  ASSERT_EQ(origins.size(), 2u);
+  EXPECT_NEAR(origins[0].x(), -1., 1e-12);
+  EXPECT_NEAR(origins[1].x(), 0., 1e-12);
+  EXPECT_NEAR(endpoints[0].x(), 0., 1e-12);
+  EXPECT_NEAR(endpoints[1].x(), 1., 1e-12);
+}
 TEST(Core, SelectionAndInvalidConfiguration) {
   std::vector<double> v = {9, 1, 5, 3};
   EXPECT_DOUBLE_EQ(quantile(v, .5), 4);

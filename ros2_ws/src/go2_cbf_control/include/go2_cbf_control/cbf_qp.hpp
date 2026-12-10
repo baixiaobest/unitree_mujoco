@@ -15,17 +15,17 @@ constexpr int kFrontScanBins = 128;
 constexpr int kStaticScanBins = 64;
 constexpr int kCandidateBins = kFrontScanBins + kStaticScanBins;
 constexpr int kMaxPoints = 64;
+constexpr int kMaxMemoryPoints = 16;
+constexpr int kMaxTotalPoints = kMaxPoints + kMaxMemoryPoints;
 constexpr int kVariables = 2 + kMaxPoints;
 constexpr int kRows = 2 * kMaxPoints + 2;
 constexpr int kBarrierRows = kMaxPoints;
 constexpr int kSlackRowStart = kMaxPoints;
 constexpr int kAccelRowStart = 2 * kMaxPoints;
-// The QP structure never changes, but it is intentionally sparse.  In
-// particular, an acceleration only participates in the 64 barrier rows plus
-// both rotated bounds, and each slack participates in one barrier and one
-// non-negative row.  Do not replace this with a dense 130 x 66 matrix: that
-// creates 8,580 stored entries rather than the 260 meaningful entries and
-// makes a 5-ms control budget unnecessarily hard to meet.
+// Each solver workspace has a fixed sparse structure: each acceleration
+// participates in every barrier row and both rotated bounds, while each slack
+// participates in its own barrier and non-negative row. The default workspace
+// has 64 obstacle slots; the optional memory workspace has 80.
 constexpr int kAccelerationColumnEntries = kMaxPoints + 2;
 constexpr int kSlackColumnStart = 2 * kAccelerationColumnEntries;
 constexpr int kMatrixNonZeros = kSlackColumnStart + 2 * kMaxPoints;
@@ -79,6 +79,8 @@ struct Point {
   bool is_static{};
   double velocity_x{};
   double velocity_y{};
+  // An occupied grid cell represents an area, not just the measured return.
+  double margin_adjustment{};
 };
 
 struct SolverResult {
@@ -95,15 +97,25 @@ struct SolverResult {
   double primal_residual{};
   double dual_residual{};
   double max_constraint_violation{};
-  std::array<double, kMaxPoints> slack{};
+  std::array<double, kMaxTotalPoints> slack{};
   double update_time_s{};
   std::string status_text{"not_run"};
 };
 
-class CbfQp {
+template<int Capacity>
+class CbfQpImpl {
+  static constexpr int kMaxPoints = Capacity;
+  static constexpr int kVariables = 2 + Capacity;
+  static constexpr int kRows = 2 * Capacity + 2;
+  static constexpr int kSlackRowStart = Capacity;
+  static constexpr int kAccelRowStart = 2 * Capacity;
+  static constexpr int kAccelerationColumnEntries = Capacity + 2;
+  static constexpr int kSlackColumnStart = 2 * kAccelerationColumnEntries;
+  static constexpr int kMatrixNonZeros = kSlackColumnStart + 2 * Capacity;
  public:
-  explicit CbfQp(const Config & config, double eps = 1e-3, int max_iter = 500) : config_(config), eps_(eps), max_iter_(max_iter) {
-    if (config_.max_lidar_points != kMaxPoints) {
+  explicit CbfQpImpl(const Config & config, double eps = 1e-3, int max_iter = 500) : config_(config), eps_(eps), max_iter_(max_iter) {
+    static_assert(Capacity == go2_cbf_control::kMaxPoints || Capacity == kMaxTotalPoints);
+    if (config_.max_lidar_points != go2_cbf_control::kMaxPoints) {
       throw std::runtime_error("This fixed-sparsity CBF build requires max_lidar_points=64.");
     }
     p_p_.fill(2);
@@ -138,19 +150,24 @@ class CbfQp {
     setup();
   }
 
-  ~CbfQp() {
+  ~CbfQpImpl() {
     if (work_ != nullptr) {
       osqp_cleanup(work_);
     }
   }
 
+  template<std::size_t PointCapacity>
   SolverResult solve(
     const double nominal_x, const double nominal_y,
-    const std::array<Point, kMaxPoints> & points, const int point_count,
+    const std::array<Point, PointCapacity> & points, const int point_count,
     const double measured_x, const double measured_y, const double effective_margin,
     const double acceleration_lower_x, const double acceleration_lower_y,
-    const double acceleration_upper_x, const double acceleration_upper_y, const double yaw = 0.0)
+    const double acceleration_upper_x, const double acceleration_upper_y, const double yaw = 0.0,
+    const int slack_normalization_count = -1)
   {
+    if (point_count < 0 || point_count > Capacity || static_cast<std::size_t>(point_count) > PointCapacity) {
+      throw std::invalid_argument("CBF point count exceeds solver capacity");
+    }
     SolverResult result;
     q_.fill(0.0);
     lower_.fill(-OSQP_INFTY);
@@ -165,7 +182,7 @@ class CbfQp {
       const double ry = -point.y;
       const double offset = go2_cbf_control::dynamic_barrier_offset(
         rx, ry, measured_x, measured_y, point.velocity_x, point.velocity_y,
-        config_.gamma1, config_.gamma2, effective_margin);
+        config_.gamma1, config_.gamma2, effective_margin + point.margin_adjustment);
       set_a(index, 0, 2.0 * rx);
       set_a(index, 1, 2.0 * ry);
       set_a(index, 2 + index, 1.0);
@@ -173,7 +190,8 @@ class CbfQp {
       set_a(kSlackRowStart + index, 2 + index, 1.0);
       lower_[kSlackRowStart + index] = 0.0;
       upper_[kSlackRowStart + index] = config_.max_cbf_slack;
-      q_[2 + index] = config_.slack_penalty / static_cast<double>(point_count);
+      const int normalization = slack_normalization_count > 0 ? slack_normalization_count : point_count;
+      q_[2 + index] = config_.slack_penalty / static_cast<double>(normalization);
     }
     set_a(kAccelRowStart, 0, std::cos(yaw));
     set_a(kAccelRowStart, 1, std::sin(yaw));
@@ -292,6 +310,8 @@ class CbfQp {
 }  // namespace go2_cbf_control
 
 namespace go2_cbf_control {
+using CbfQp = CbfQpImpl<kMaxPoints>;
+using MemoryCbfQp = CbfQpImpl<kMaxTotalPoints>;
 using StaticCbfQp = CbfQp;
 inline const char * validate_candidate(const SolverResult & result, int count, double max_slack) {
   if (!result.has_candidate) return "nonfinite_acceleration_candidate";
