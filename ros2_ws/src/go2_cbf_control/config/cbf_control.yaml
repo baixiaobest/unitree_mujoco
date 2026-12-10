@@ -41,7 +41,7 @@ cbf_control:
     gamma2: 2.0
     tracking_tau_s: 0.30
     slack_penalty: 1000.0
-    max_cbf_slack: 0.1
+    max_cbf_slack: 0.0
 
     # Footprint QP settings; body/command limits and selection are shared.
     footprint_d_margin_m: 0.1
@@ -49,7 +49,7 @@ cbf_control:
     footprint_gamma2: 2.0
     footprint_tracking_tau_s: 0.30
     footprint_slack_penalty: 1000.0
-    footprint_max_cbf_slack: 0.0
+    footprint_max_cbf_slack: 0.1
     footprint_solver_time_limit_s: 0.010
 
     # Nominal planar tracking and command/acceleration limits.
