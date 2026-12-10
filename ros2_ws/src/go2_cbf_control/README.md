@@ -11,6 +11,10 @@ For live RViz visualization, add a **PointCloud2** display for `/cbf/debug_memor
 with best-effort QoS. Set the style to squares and size to 0.1 m to show stored
 cells in `cbf_world` at 10 Hz;
 the topic is available when obstacle memory is enabled.
+Memory points inside a robot-oriented 0.44 × 0.28 m nominal stance rectangle
+are cleared; its half dimensions are configurable with `memory_footprint_half_length_m`
+and `memory_footprint_half_width_m`. This is an approximation, not a live leg
+footprint: increasing it can erase real obstacles near the robot.
 Remembered constraints inflate the configured clearance by one cell diagonal
 to account for the unobserved extent of an occupied cell.
 The number of additional points can be lowered with `memory_max_constraints`

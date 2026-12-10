@@ -127,6 +127,12 @@ class CbfWorldNode final : public rclcpp::Node {
       memory_resolution_ = resolution;
       memory_radius_ = declare_parameter("memory_radius_m", 2.0);
       memory_timeout_ = declare_parameter("memory_timeout_s", 3.0);
+      memory_footprint_half_length_ = declare_parameter("memory_footprint_half_length_m", 0.22);
+      memory_footprint_half_width_ = declare_parameter("memory_footprint_half_width_m", 0.14);
+      if (!std::isfinite(memory_footprint_half_length_) || !std::isfinite(memory_footprint_half_width_) ||
+          memory_footprint_half_length_ <= 0.0 || memory_footprint_half_width_ <= 0.0) {
+        throw std::invalid_argument("Memory footprint half dimensions must be finite and positive");
+      }
       const int capacity = declare_parameter("memory_capacity", 100);
       if (capacity < 1 || capacity > 1000) throw std::invalid_argument("memory_capacity must be between 1 and 1000");
       memory_ = std::make_unique<ObstacleMemory>(resolution, memory_radius_, memory_timeout_, capacity);
@@ -537,10 +543,10 @@ class CbfWorldNode final : public rclcpp::Node {
             const Eigen::Vector3d p = capture_position + world_body_rotation * local;
             memory_->observe(p.x(), p.y(), p.z(), stamp_s, capture_position.x(), capture_position.y());
           }
-          // Use the torso collision box from go2_description (0.3762 x
-          // 0.0935 m), not the larger CBF clearance radius.
+          // Approximate the nominal stance, including the lateral leg offsets.
           memory_->clear_footprint(capture_position.x(), capture_position.y(),
-                                   world.capture_yaw, 0.1881, 0.04675);
+                                   world.capture_yaw, memory_footprint_half_length_,
+                                   memory_footprint_half_width_);
           memory_scans_.push_back({world.sequence, stamp, memory_->points(), memory_->cap_hits(), memory_->evictions(),
                                    memory_->cleared(), memory_->expired(), memory_->out_of_range()});
           while (memory_scans_.size() > kScanCapacity) memory_scans_.pop_front();
@@ -690,6 +696,7 @@ class CbfWorldNode final : public rclcpp::Node {
   bool map_enabled_{};
   bool memory_enabled_{};
   double memory_radius_{2.0}, memory_timeout_{3.0}, memory_resolution_{0.1};
+  double memory_footprint_half_length_{0.22}, memory_footprint_half_width_{0.14};
   struct MemoryCapture {
     uint32_t sequence;
     int64_t stamp;

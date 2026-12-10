@@ -74,3 +74,13 @@ TEST(ObstacleMemory, FootprintClearsOnlyPointsInsideRotatedBody) {
   ASSERT_EQ(memory.points().size(), 2u);
   EXPECT_EQ(memory.cleared(), 1u);
 }
+
+TEST(ObstacleMemory, NominalStanceClearsNearLegButKeepsOutsidePoints) {
+  ObstacleMemory memory;
+  memory.observe(0.19, 0.09, 0.2, 1.0, 0.0, 0.0);
+  memory.observe(0.19, 0.16, 0.2, 1.0, 0.0, 0.0);
+  memory.observe(0.25, 0.12, 0.2, 1.0, 0.0, 0.0);
+  memory.clear_footprint(0.0, 0.0, 0.0, 0.22, 0.14);
+  ASSERT_EQ(memory.points().size(), 2u);
+  EXPECT_EQ(memory.cleared(), 1u);
+}

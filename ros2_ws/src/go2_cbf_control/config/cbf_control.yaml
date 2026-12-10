@@ -73,6 +73,8 @@ cbf_world_state:
     memory_radius_m: 2.0
     memory_timeout_s: 3.0
     memory_capacity: 100
+    memory_footprint_half_length_m: 0.22
+    memory_footprint_half_width_m: 0.14
     max_state_age_s: 0.20
     max_interpolation_gap_s: 0.10
     scan_timeout_s: 0.50
