@@ -697,6 +697,7 @@ class ViewerData:
     def scan_index(self):
         return {"times": [round(stamp_seconds(scan.header.stamp) - self.first, 3)
                           for scan, _ in self.scans],
+                "stamps": [stamp_seconds(scan.header.stamp) for scan, _ in self.scans],
                 "skipped": self.skipped_scans}
 
     def scan_payload(self, index):
@@ -965,8 +966,11 @@ nav button.active{background:white;font-weight:600}
 section{border:1px solid #dae1e8;border-radius:.6rem;margin:1rem 0;padding:.5rem}
 section h2{font-size:1.1rem;margin:.25rem .5rem .6rem}
 section label{margin:0 .5rem}section input[type=number]{width:5em}
-#scan-slider{width:min(50vw,500px)}#match-plot{height:700px}
+#match-plot{height:700px}
 .cbf-plot,.cbf-robot-view{width:min(100%,90vh);aspect-ratio:1/1;margin-inline:auto}
+.cbf-robot-legend{width:min(100%,90vh);margin:.7rem auto 1rem;display:flex;flex-wrap:wrap;justify-content:center;gap:.5rem 1.2rem;font-size:.9rem}
+.cbf-robot-legend span{display:inline-flex;align-items:center;gap:.4rem}
+.cbf-robot-legend i{width:.85rem;height:.85rem;border-radius:.15rem;display:inline-block;flex:none}
 .cbf-timeline{width:100%;height:350px;margin-inline:auto}
 .cbf-cycle-controls{position:sticky;top:0;z-index:10;background:white;border:1px solid #dae1e8;border-radius:.6rem;padding:.25rem .8rem;box-shadow:0 2px 8px #18233318}
 .cbf-cycle-controls .row{margin:.4rem 0}.cbf-cycle-controls p{margin:.4rem 0;font-size:.9rem;overflow-wrap:anywhere}
@@ -1008,10 +1012,11 @@ These signals describe estimator consistency; absolute accuracy requires ground 
 <form class="row" id="pcd-path-form"><label>Or enter PCD path
 <input type="text" id="pcd-path" value="~/.local/share/go2_fast_lio/maps/map.pcd" size="52"></label>
 <button type="submit">Load path</button></form>
-<div class="row"><label>Scan <input type="range" id="scan-slider" min="0" value="0"></label>
+<div class="cbf-cycle-controls"><div class="row" style="display:flex;flex-wrap:nowrap">
 <button type="button" id="scan-prev" aria-label="Previous scan" title="Previous scan">←</button>
+<input type="range" id="scan-slider" min="0" value="0" aria-label="Scan time" style="flex:1;min-width:0">
 <button type="button" id="scan-next" aria-label="Next scan" title="Next scan">→</button>
-<select id="scan-select" aria-label="Select scan timestamp"></select><span id="scan-summary"></span></div>
+</div><div class="row"><select id="scan-select" aria-label="Select scan timestamp"></select><span id="scan-summary"></span></div></div>
 <div class="controls">
 <label><input type="checkbox" id="show-map" checked>Reference map</label>
 <label><input type="checkbox" id="show-matched" checked>Matched returns</label>
@@ -1032,7 +1037,14 @@ These signals describe estimator consistency; absolute accuracy requires ground 
 <main id="cbf-panel" hidden><h2>CBF solve replay</h2>
 <div class="cbf-cycle-controls"><div class="row" style="display:flex;flex-wrap:nowrap"><button id="cbf-prev">←</button><input type="range" id="cbf-slider" min="0" value="0" aria-label="CBF cycle" style="flex:1;min-width:0"><button id="cbf-next">→</button></div><p id="cbf-summary"></p></div>
 <p>Obstacle distance is measured from the robot center, not physical body clearance. Policy and command arrows are rotated from body frame into cbf_world. Remembered constraints add a cell diagonal to the displayed base margin.</p><p id="cbf-memory-summary"></p>
-<h3>Obstacle positions and velocity commands</h3><div id="cbf-spatial" class="cbf-plot"></div><h3>Recorded robot posture and obstacles</h3><p>Boxes mark 2D obstacle points; their height and width are illustrative. Orange boxes are selected constraints; gray boxes are candidates. Purple boxes are remembered cells; magenta boxes are additional constraints; cyan boxes are represented by existing constraints.</p><p id="cbf-robot-status">Loading model… If it does not appear, run npm ci in src/go2_dds_ros2_bridge/scripts/analyzer_web.</p><div id="cbf-robot-view" class="cbf-robot-view"></div><h3>QP solution and barrier constraints</h3><div id="cbf-constraints" class="cbf-plot"></div><h3>CBF timing</h3><p id="cbf-timing-summary"></p><p>OSQP solve time excludes QP updates. Controller work is measured before publication. Timer lateness is the excess interval since the previous callback, not absolute scheduled-deadline lateness. Publish timing ends when the ROS publish call returns, not when the command is received. Cycles without a solve are omitted from solve statistics.</p><div id="cbf-timing" class="cbf-timeline"></div><h3>CBF measurements over time</h3><div id="cbf-timeline" class="cbf-timeline"></div></main>
+<h3>Obstacle positions and velocity commands</h3><div id="cbf-spatial" class="cbf-plot"></div><h3>Recorded robot posture and obstacles</h3><p>Boxes mark 2D obstacle points; their height and width are illustrative.</p><p id="cbf-robot-status">Loading model… If it does not appear, run npm ci in src/go2_dds_ros2_bridge/scripts/analyzer_web.</p><div id="cbf-robot-view" class="cbf-robot-view"></div>
+<div class="cbf-robot-legend" aria-label="3D obstacle color legend">
+<span><i style="background:#94a3b8"></i>Candidate obstacle</span>
+<span><i style="background:#ff9f43"></i>Selected constraint</span>
+<span><i style="background:#9a6adb"></i>Remembered cell</span>
+<span><i style="background:#e34ee4"></i>Selected memory constraint</span>
+<span><i style="background:#339fdb"></i>Memory represented by existing constraint</span>
+</div><h3>QP solution and barrier constraints</h3><div id="cbf-constraints" class="cbf-plot"></div><h3>CBF timing</h3><p id="cbf-timing-summary"></p><p>OSQP solve time excludes QP updates. Controller work is measured before publication. Timer lateness is the excess interval since the previous callback, not absolute scheduled-deadline lateness. Publish timing ends when the ROS publish call returns, not when the command is received. Cycles without a solve are omitted from solve statistics.</p><div id="cbf-timing" class="cbf-timeline"></div><h3>CBF measurements over time</h3><div id="cbf-timeline" class="cbf-timeline"></div></main>
 <script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
 <script type="module" src="/cbf_robot.js"></script><script src="/app.js"></script></body></html>"""
 
@@ -1044,7 +1056,7 @@ const request=async(path,options)=>{
   if(!response.ok)throw Error(data.error||response.statusText);
   return data;
 };
-let scanTimes=[],mapPoints=[],replayPath=null,currentScan=null,plotReady=false,selected=null,scanToken=0,matchToken=0;
+let scanTimes=[],scanStamps=[],selectedTime=null,mapPoints=[],replayPath=null,currentScan=null,plotReady=false,selected=null,scanToken=0,matchToken=0;
 let selectedResidual=null;
 let selectedMatchData=null;
 let currentCamera=null;
@@ -1287,8 +1299,9 @@ async function renderScan(){
   plotReady=true;
   if(selectedMatchData)showSelectedInMap();
 }
-async function chooseScan(index){
+async function chooseScan(index, updateTime=true){
   if(!Number.isInteger(index)||index<0||index>=scanTimes.length)return;
+  if(updateTime)selectedTime=scanStamps[index];
   const token=++scanToken;++matchToken;
   selected=null;selectedResidual=null;selectedMatchData=null;
   $('match-status').textContent='Click a matched return or enter its number.';
@@ -1303,7 +1316,7 @@ async function chooseScan(index){
   }catch(error){$('scan-summary').textContent='Error: '+error.message}
 }
 async function initMatches(){
-  const index=await request('/api/scans');scanTimes=index.times;
+  const index=await request('/api/scans');scanTimes=index.times;scanStamps=index.stamps;
   $('scan-slider').max=Math.max(0,scanTimes.length-1);
   $('scan-prev').disabled=true;$('scan-next').disabled=scanTimes.length<2;
   for(let i=0;i<scanTimes.length;i++){
@@ -1315,7 +1328,7 @@ async function initMatches(){
     const paths=await request('/api/match-replay-path');replayPath=paths.replay;
   }
   $('map-status').textContent=map.count?map.count+' displayed map points':'Choose a reference PCD to show the map.';
-  if(scanTimes.length)await chooseScan(0);
+  if(scanTimes.length)await chooseScan(selectedTime===null?0:nearestTimeIndex(scanStamps,selectedTime),selectedTime===null);
   mapPlot.on('plotly_click',event=>{
     const hit=event.points[0];
     if(hit.curveNumber===2){
@@ -1335,7 +1348,7 @@ $('tab-match').addEventListener('click',async()=>{
   activeTab='match';
   document.querySelectorAll('nav button').forEach(button=>button.classList.toggle('active',button.id==='tab-match'));
   if(!matchesInitialized){matchesInitialized=true;try{await initMatches()}catch(error){$('scan-summary').textContent='Error: '+error.message}}
-  else if(plotReady)Plotly.Plots.resize(mapPlot);
+  else if(plotReady){if(selectedTime!==null&&scanStamps.length)await chooseScan(nearestTimeIndex(scanStamps,selectedTime),false);Plotly.Plots.resize(mapPlot)}
 });
 let cbfInfo=null, cbfRequest=0;
 // Clip the infinite constraint boundary to the displayed acceleration window.
@@ -1348,8 +1361,17 @@ function cbfBoundary(row, xmin, xmax, ymin, ymax) {
   if(Math.abs(a)>1e-12){add((-c-b*ymin)/a,ymin);add((-c-b*ymax)/a,ymax);}
   return points.length>=2 ? points.slice(0,2) : null;
 }
-async function cbfDraw(index){
+// An illustrative heading marker in world coordinates, not the robot footprint.
+function robotHeading(x,y,yaw){
+  if(![x,y,yaw].every(Number.isFinite))return {x:[],y:[]};
+  const c=Math.cos(yaw),s=Math.sin(yaw);
+  const vertices=[[0.18,0],[-0.10,0.08],[-0.10,-0.08],[0.18,0]];
+  return {x:vertices.map(([forward,left])=>x+c*forward-s*left),
+          y:vertices.map(([forward,left])=>y+s*forward+c*left)};
+}
+async function cbfDraw(index, updateTime=true){
   index=Math.max(0,Math.min(cbfInfo.count-1,index)); $('cbf-slider').value=index;
+  if(updateTime)selectedTime=cbfInfo.times[index];
   const requestId=++cbfRequest; const f=await request('/api/cbf/'+index); if(requestId!==cbfRequest)return; const [x,y,yaw]=f.robot;
   window.dispatchEvent(new CustomEvent('cbf-pose', {detail:f}));
   $('cbf-summary').textContent=`Cycle ${index+1}/${cbfInfo.count} · seq ${f.sequence} · scan ${f.scan_sequence} · ${f.status} · ${f.fallback} · dropped ${f.dropped} · sequence gaps ${cbfInfo.gaps.length}`;
@@ -1360,7 +1382,7 @@ async function cbfDraw(index){
   const c=Math.cos(yaw),s=Math.sin(yaw), arrow=(v,name,color,body)=>({x:[x,x+(body?c*v[0]-s*v[1]:v[0])],y:[y,y+(body?s*v[0]+c*v[1]:v[1])],mode:'lines+markers',name,line:{color,width:3}});
   const spatial=[{x:cbfInfo.path_x,y:cbfInfo.path_y,mode:'lines',name:'Recorded path',line:{color:'#6495ed'}},{x:f.candidates.map(p=>p[0]),y:f.candidates.map(p=>p[1]),mode:'markers',name:'Candidates',marker:{size:5,color:'#aaa'}},
     {x:f.selected.map(p=>p.x),y:f.selected.map(p=>p.y),mode:'markers',name:'Selected',marker:{size:10,color:f.selected.map(p=>p.residual===null?0:p.residual),colorscale:'RdYlGn',showscale:true},text:f.selected.map(p=>`distance ${p.distance.toFixed(3)} m<br>residual ${p.residual}<br>with slack ${p.relaxed}<br>slack ${p.slack}`),hoverinfo:'text'},
-    {x:[x],y:[y],mode:'markers',name:'Robot center',marker:{size:12,color:'blue'}}, arrow(f.measured,'Measured velocity','blue',false),arrow(f.policy,'Policy velocity','orange',true),arrow(f.command,'Published command','green',true)];
+    {...robotHeading(x,y,yaw),mode:'lines',fill:'toself',name:'Robot heading',line:{color:'#1156ab',width:2},fillcolor:'rgba(30,100,190,0.35)',hovertemplate:'Robot heading<extra></extra>'}, arrow(f.measured,'Measured velocity','blue',false),arrow(f.policy,'Policy velocity','orange',true),arrow(f.command,'Published command','green',true)];
   if(memory){for(const [label,filter,symbol,color] of [['Memory retained',p=>!p.selected&&!p.represented_by_existing,'square-open','#803b9b'],['Memory represented by existing point',p=>p.represented_by_existing,'diamond-open','#339fdb'],['Memory additional',p=>p.selected,'square','#d32fbc']]){const cells=memory.cells.filter(filter);spatial.push({x:cells.map(p=>p.x),y:cells.map(p=>p.y),mode:'markers',name:label,marker:{symbol,size:10,color},text:cells.map(p=>`age ${p.age.toFixed(2)} s<br>height ${p.z.toFixed(2)} m`),hoverinfo:'text'});}}
   Plotly.react('cbf-spatial',spatial,{title:'Observed obstacles and velocities (cbf_world)',legend:{orientation:'h',x:0,y:-0.23},margin:{t:70,r:100,b:120},xaxis:{title:'x (m)',scaleanchor:'y'},yaxis:{title:'y (m)'},shapes:[{type:'circle',x0:x-f.margin,x1:x+f.margin,y0:y-f.margin,y1:y+f.margin,line:{color:'red',dash:'dash'}}]},{responsive:true});
   const validSolution=f.solution&&f.solution.every(Number.isFinite)&&f.selected.every(p=>p.a[0]*f.solution[0]+p.a[1]*f.solution[1]+p.b>=-1e-9);
@@ -1376,11 +1398,11 @@ async function cbfDraw(index){
   Plotly.react('cbf-timeline',[{x:cbfInfo.times,y:cbfInfo.clearance,name:'Closest selected point (m)'},{x:cbfInfo.times,y:cbfInfo.residual,name:'Minimum residual'},{x:cbfInfo.times,y:cbfInfo.scan_age,name:'Scan age (s)'},{x:cbfInfo.times,y:cbfInfo.state_age,name:'State age (s)'},{x:cbfInfo.times,y:cbfInfo.policy_age,name:'Policy age (s)'}],{title:'Recorded CBF cycles',shapes:[{type:'line',x0:f.time,x1:f.time,y0:0,y1:1,yref:'paper',line:{color:'red'}}]},{responsive:true});
   Plotly.react('cbf-timing',[['solve_ms','OSQP solve'],['qp_update_time_ms','QP update'],['control_ms','Controller work'],['timer_lateness_ms','Timer lateness'],['callback_to_publish_ms','Callback to publish return'],['publish_duration_ms','Publish call']].map(([key,name])=>({x:cbfInfo.times,y:cbfInfo.timing[key],name,mode:'lines'})),{xaxis:{title:'Time (s)'},yaxis:{title:'Time (ms)',rangemode:'tozero'},shapes:[{type:'line',x0:f.time,x1:f.time,y0:0,y1:1,yref:'paper',line:{color:'red'}}]},{responsive:true});
 }
-$('tab-cbf').addEventListener('click',async()=>{ $('series-panel').hidden=true;$('match-panel').hidden=true;$('cbf-panel').hidden=false;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.id==='tab-cbf'));try{if(!cbfInfo){cbfInfo=await request('/api/cbf');$('cbf-slider').max=cbfInfo.count-1}await cbfDraw(Number($('cbf-slider').value))}catch(e){$('cbf-summary').textContent='Error: '+e.message}});
+$('tab-cbf').addEventListener('click',async()=>{ $('series-panel').hidden=true;$('match-panel').hidden=true;$('cbf-panel').hidden=false;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.id==='tab-cbf'));try{if(!cbfInfo){cbfInfo=await request('/api/cbf');$('cbf-slider').max=cbfInfo.count-1}if(cbfInfo.count)await cbfDraw(selectedTime===null?Number($('cbf-slider').value):nearestTimeIndex(cbfInfo.times,selectedTime),selectedTime===null)}catch(e){$('cbf-summary').textContent='Error: '+e.message}});
 $('cbf-slider').addEventListener('input',e=>cbfDraw(Number(e.target.value)));
 $('cbf-prev').addEventListener('click',()=>cbfDraw(Number($('cbf-slider').value)-1));
 $('cbf-next').addEventListener('click',()=>cbfDraw(Number($('cbf-slider').value)+1));
-$('scan-slider').addEventListener('change',event=>chooseScan(Number(event.target.value)));
+$('scan-slider').addEventListener('input',event=>chooseScan(Number(event.target.value)));
 $('scan-select').addEventListener('change',event=>chooseScan(Number(event.target.value)));
 $('scan-prev').addEventListener('click',()=>chooseScan(Number($('scan-slider').value)-1));
 $('scan-next').addEventListener('click',()=>chooseScan(Number($('scan-slider').value)+1));

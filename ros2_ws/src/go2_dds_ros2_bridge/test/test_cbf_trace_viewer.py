@@ -140,3 +140,40 @@ assert(near.every(p => p.every(v => Math.abs(v) <= 2.000000001)));
 assert.strictEqual(cbfBoundary({a:[1,0],b:10},-2,2,-2,2), null);
 """
     subprocess.run(['node', '-e', function + checks], check=True)
+
+
+def test_timeline_nearest_timestamp_selection():
+    import shutil
+    import subprocess
+    import pytest
+    if not shutil.which('node'):
+        pytest.skip('node is unavailable')
+    source = viewer.VIEWER_JS
+    function = source[source.index('function nearestTimeIndex('):source.index('\nfunction syncSeriesHover(')]
+    checks = """
+const assert = require('assert');
+const scans = [1000.0, 1000.1, 1000.2];
+assert.strictEqual(nearestTimeIndex(scans, 999.0), 0);
+assert.strictEqual(nearestTimeIndex(scans, 1000.08), 1);
+assert.strictEqual(nearestTimeIndex(scans, 1001.0), 2);
+"""
+    subprocess.run(['node', '-e', function + checks], check=True)
+
+
+def test_robot_heading_rotates_in_world_coordinates():
+    import shutil
+    import subprocess
+    import pytest
+    if not shutil.which('node'):
+        pytest.skip('node is unavailable')
+    source = viewer.VIEWER_JS
+    function = source[source.index('function robotHeading('):source.index('\nasync function cbfDraw(')]
+    checks = """
+const assert = require('assert');
+const forward = robotHeading(2, 3, 0);
+assert(Math.abs(forward.x[0] - 2.18) < 1e-9 && forward.y[0] === 3);
+const left = robotHeading(2, 3, Math.PI / 2);
+assert(Math.abs(left.x[0] - 2) < 1e-9 && Math.abs(left.y[0] - 3.18) < 1e-9);
+assert.strictEqual(robotHeading(2, 3, NaN).x.length, 0);
+"""
+    subprocess.run(['node', '-e', function + checks], check=True)
